@@ -371,8 +371,8 @@
       if (s.winners && s.winners.length && g.id === 'lucky_draw') key += '|w' + s.winners.map((w) => w.nickname).join(',');
       if (g.id === 'lucky_run' && s.winners) key += '|w' + s.winners.map((w) => w.nickname).join(',');
       if (g.id === 'call_puppy' && g.status === 'done') key += '|r' + (((s.results || [])[0] || {}).nickname || '');
-      if (g.id === 'kart_race' && s.results) key += '|r' + s.results.slice(0, 3).map((w) => w.name).join(',');
-      if (g.id === 'snowball_fight' && s.results) key += '|r' + s.results.slice(0, 3).map((w) => w.nickname).join(',');
+      if (g.id === 'kart_race' && s.results) key += '|r' + s.results.slice(0, 3).map((w) => w.name).join(',') + '|' + (s.startedAt || 0);
+      if (g.id === 'snowball_fight' && s.results) key += '|r' + s.results.slice(0, 3).map((w) => w.nickname).join(',') + '|' + (s.startedAt || 0);
     }
     if (key !== stageKey) {
       stageKey = key;
