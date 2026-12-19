@@ -392,7 +392,12 @@
       const g = state.game;
       if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
     }
-    if (!key.includes('|lucky_draw|')) confettiFired = false;
+    if (key.includes('|lucky_run|done') || key.includes('|call_puppy|done')) {
+      const g = state.game;
+      if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
+    }
+    if (!key.includes('|lucky_draw|') && !key.includes('|lucky_run|') && !key.includes('|call_puppy|')) confettiFired = false;
+    if (!key.includes('|call_puppy|measuring')) stopPuppyAudio();
   }
 
   function mountPlayStage() {
@@ -408,6 +413,8 @@
       case 'balloon_pop': stage.innerHTML = balloonView(g); bindBalloon(g); break;
       case 'blind_timer': stage.innerHTML = blindView(g); bindBlind(g); break;
       case 'color_reflex': stage.innerHTML = colorView(g); bindColor(g); break;
+      case 'lucky_run': stage.innerHTML = luckyRunView(g); bindLuckyRun(g); break;
+      case 'call_puppy': stage.innerHTML = callPuppyView(g); bindCallPuppy(g); break;
       default: stage.innerHTML = genericView(g); bindGeneric(g); break;
     }
   }
@@ -989,6 +996,267 @@
     });
   }
 
+  /* ---- 🏃 경품 달리기 추첨 ---- */
+  function luckyRunMedal(rank) {
+    return ({ 1: '🥇', 2: '🥈', 3: '🥉' })[rank] || `${rank}위`;
+  }
+
+  function luckyRunView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    if (g.status === 'running') {
+      let mine;
+      if (meS.inRace) {
+        const pct = Math.max(0, Math.min(100, Number(meS.progressPct) || 0));
+        const team = meS.team && meS.team.name
+          ? `<i class="plr-team" style="background:${esc(meS.team.color)};color:${esc(meS.team.textColor)}">${esc(meS.team.name)}</i>` : '';
+        mine = `<div class="plr-me" style="--mc:${esc(meS.color || '#7c5cff')}">
+          <div class="plr-me-head">
+            <span class="plr-lane">${meS.lane}번 트랙 ${team}</span>
+            <span class="plr-name">${esc((me && me.nickname) || '')}</span>
+          </div>
+          <div class="plr-track"><div class="plr-runner" id="plrRunner" style="left:${(4 + pct * 0.9).toFixed(1)}%"><span>🏃</span></div></div>
+          <div class="plr-stats">현재 <b id="plrRank">${meS.rankNow ?? '-'}</b>위 · <b id="plrPct">${pct}</b>% 달리는 중</div>
+        </div>`;
+      } else {
+        mine = '<div class="plr-me"><div class="p-sub">이번 경주에는 참여하지 않았어요.<br>다음 경주에서 꼭 도전해 보세요!</div></div>';
+      }
+      return `<div class="p-stage-view p-luckyrun">
+        <div class="plr-head"><span class="plr-title">🏃 경품 달리기 추첨</span><span class="plr-badge">${s.totalRunners ?? 0}명 질주 중</span></div>
+        ${mine}
+        <div class="plr-live" id="plrLive"></div>
+        <button class="plr-cheer" id="plrCheer" type="button"><span class="plr-cheer-emoji">📣</span> 응원하기! <small id="plrCheers">${meS.cheers ?? 0}</small></button>
+        <div class="plr-hint">응원은 재미 연출! 순위는 서버가 공정하게 정해요 😄</div>
+      </div>`;
+    }
+    if (g.status === 'done' || g.status === 'result') {
+      if (meS.won) {
+        const rk = meS.rank || 1;
+        return `<div class="p-stage-view p-center p-luckyrun-won">
+          <div class="plrw-crown">🎉</div>
+          <div class="plrw-title">당첨! 🎉</div>
+          <div class="plrw-rank">${luckyRunMedal(rk)} ${rk}등 골인!</div>
+          <div class="plrw-points">+${meS.mePoints ?? 0}점</div>
+          <div class="p-sub">축하합니다! 무대 포디움에서 이름을 확인하세요!</div>
+        </div>`;
+      }
+      const winners = s.winners || [];
+      const chips = winners.map((w) => `<span class="plw-chip">${luckyRunMedal(w.rank)} ${esc(w.nickname)}</span>`).join('');
+      if (meS.inRace) {
+        const txt = meS.rank ? `${luckyRunMedal(meS.rank)} ${meS.rank}위로 골인!` : '아쉽지만 다음 경품에 도전!';
+        const sub = meS.rank && meS.rank <= 3 ? '아깝게 아깝게! 다음 경주에서 꼭 당첨되길!' : '다음 경주에서 꼭 당첨되길 바랄게요!';
+        return `<div class="p-stage-view p-center p-luckyrun">
+          <div class="pl-dice dim">🏃</div>
+          <div class="p-title">${txt} 💪</div>
+          <div class="p-sub">${sub}<br>당첨자: ${chips || '없음'}</div>
+        </div>`;
+      }
+      return `<div class="p-stage-view p-center p-luckyrun">
+        <div class="pl-dice dim">🏃</div>
+        <div class="p-title">경주 끝! 🏁</div>
+        <div class="p-sub">당첨자: ${chips || '없음'}</div>
+      </div>`;
+    }
+    const rp = s.rankPoints || [100, 70, 50];
+    return `<div class="p-stage-view p-center p-luckyrun-idle">
+      <div class="plr-idle-emoji">🏃</div>
+      <div class="p-title">경품 달리기 추첨</div>
+      <div class="p-sub">1등 +${rp[0]} · 2등 +${rp[1]} · 3등 +${rp[2]}점<br>곧 출발! MC가 <b>🏁 출발!</b>을 누르면 달려요!</div>
+    </div>`;
+  }
+
+  function bindLuckyRun(g) {
+    const btn = $('plrCheer');
+    if (!btn || g.status !== 'running') return;
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (!state || !state.game || state.game.status !== 'running') return;
+      if (btn.dataset.busy) return;
+      btn.dataset.busy = '1';
+      setTimeout(() => { btn.dataset.busy = ''; }, 180);
+      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* ignore */ } }
+      btn.classList.remove('pop'); void btn.offsetWidth; btn.classList.add('pop');
+      socket.emit('player:input', { type: 'cheer' }, (res) => {
+        if (res && res.ok) setText('plrCheers', res.cheers ?? 0);
+        else if (res && res.message) toast(res.message);
+      });
+    });
+  }
+
+  /* ---- 🐶 강아지 부르기 (마이크 + 버튼 연타 fallback) ---- */
+  let puppyAudio = null;        // {stream, ctx, timer, source, analyser}
+  let puppyLevel = 0;           // 표시용 로컬 레벨 0~100
+  let puppyMicState = 'idle';   // idle | requesting | on | denied | unsupported
+  let puppyTapAt = 0;
+
+  function puppySetMeter(level) {
+    puppyLevel = Math.max(0, Math.min(100, level));
+    const fill = $('pcpFill');
+    if (fill) fill.style.height = Math.max(2, puppyLevel) + '%';
+    setText('pcpVal', Math.round(puppyLevel));
+  }
+
+  function stopPuppyAudio() {
+    if (puppyAudio) {
+      try { clearInterval(puppyAudio.timer); } catch (e) { /* ignore */ }
+      try { if (puppyAudio.source) puppyAudio.source.disconnect(); } catch (e) { /* ignore */ }
+      try { if (puppyAudio.ctx && puppyAudio.ctx.state !== 'closed') puppyAudio.ctx.close(); } catch (e) { /* ignore */ }
+      try { (puppyAudio.stream.getTracks() || []).forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+      puppyAudio = null;
+    }
+    puppyMicState = 'idle';
+  }
+
+  function startPuppyMic() {
+    stopPuppyAudio();
+    const status = $('pcpStatus');
+    const setStatus = (txt, cls) => {
+      if (status) { status.textContent = txt; status.className = 'pcp-status' + (cls ? ' ' + cls : ''); }
+    };
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !AC) {
+      puppyMicState = 'unsupported';
+      setStatus('🎙️ 이 브라우저는 마이크를 지원하지 않아요 — 아래 버튼을 연타해 주세요!', 'warn');
+      return;
+    }
+    puppyMicState = 'requesting';
+    setStatus('🎙️ 마이크 권한을 요청하는 중...', '');
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+      .then((stream) => {
+        if (!state || !state.game || state.game.id !== 'call_puppy' || state.game.status !== 'measuring') {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        let ctx = null;
+        try { ctx = new AC(); } catch (e) { ctx = null; }
+        if (!ctx) {
+          stream.getTracks().forEach((t) => t.stop());
+          puppyMicState = 'unsupported';
+          setStatus('🎙️ 마이크를 시작할 수 없어요 — 아래 버튼을 연타해 주세요!', 'warn');
+          return;
+        }
+        if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { /* ignore */ } }
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.3;
+        source.connect(analyser);
+        const buf = new Float32Array(analyser.fftSize);
+        const byteBuf = new Uint8Array(analyser.fftSize);
+        puppyMicState = 'on';
+        setStatus('🎙️ 마이크로 소리 크기를 재는 중! 크게 외쳐 주세요!', 'on');
+        const timer = setInterval(() => {
+          if (!state || !state.game || state.game.id !== 'call_puppy' || state.game.status !== 'measuring') { stopPuppyAudio(); return; }
+          let rms = 0;
+          if (analyser.getFloatTimeDomainData) {
+            analyser.getFloatTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+            rms = Math.sqrt(sum / buf.length);
+          } else if (analyser.getByteTimeDomainData) {
+            analyser.getByteTimeDomainData(byteBuf);
+            let sum = 0;
+            for (let i = 0; i < byteBuf.length; i++) { const v = (byteBuf[i] - 128) / 128; sum += v * v; }
+            rms = Math.sqrt(sum / byteBuf.length);
+          }
+          const db = 20 * Math.log10(Math.max(rms, 0.000001));
+          const lvl = Math.max(0, Math.min(100, Math.round(((db + 55) / 45) * 100)));
+          puppySetMeter(puppyLevel * 0.35 + lvl * 0.65);
+          socket.emit('player:input', { type: 'sound', level: lvl }, (res) => {
+            if (res && res.ok) {
+              setText('pcpScore', res.score ?? '-');
+              setText('pcpRank', res.rank ?? '-');
+            }
+          });
+        }, 100);
+        puppyAudio = { stream, ctx, timer, source, analyser };
+      })
+      .catch((err) => {
+        puppyMicState = 'denied';
+        const name = (err && err.name) || '';
+        const why = (name === 'NotAllowedError' || name === 'SecurityError') ? '마이크 권한이 거부됐어요' : '마이크를 쓸 수 없어요';
+        setStatus(`🎙️ ${why} — 아래 📣 버튼을 연타해 주세요!`, 'warn');
+      });
+  }
+
+  function callPuppyView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    if (g.status === 'measuring') {
+      return `<div class="p-stage-view p-callpuppy">
+        <div class="pcp-head"><span class="pcp-title">🐶 강아지 부르기</span><span class="pcp-timer"><b id="pcpTimer">${s.duration ?? 9}</b>초</span></div>
+        <div class="pcp-sub">"일루와~!!" 크게 외쳐 주세요!</div>
+        <div class="pcp-meter-wrap">
+          <div class="pcp-meter"><div class="pcp-meter-fill" id="pcpFill"></div></div>
+          <div class="pcp-meter-val"><b id="pcpVal">0</b></div>
+        </div>
+        <div class="pcp-status" id="pcpStatus">🎙️ 마이크를 준비하는 중...</div>
+        <div class="pcp-score">내 소리 점수 <b id="pcpScore">${meS.score ?? 0}</b> · 현재 <b id="pcpRank">${meS.rankNow ?? '-'}</b>위</div>
+        <button class="pcp-tap" id="pcpTap" type="button">
+          <span class="pcp-tap-emoji">📣</span>
+          <span class="pcp-tap-label">손터치로 외치기!</span>
+          <small>마이크 안 되면 여기를 연타!</small>
+        </button>
+        <div class="pcp-hint">🔇 오디오 원음은 저장·전송되지 않아요. 소리 크기 숫자만 전달!</div>
+      </div>`;
+    }
+    if (g.status === 'done' || g.status === 'result') {
+      const winners = s.winners || [];
+      if (meS.won) {
+        return `<div class="p-stage-view p-center p-callpuppy-won">
+          <div class="pcpw-dog">🐶</div>
+          <div class="pcpw-title">강아지가 나를 선택! 🎉</div>
+          <div class="pcpw-score">소리 점수 <b>${meS.score ?? 0}</b></div>
+          <div class="plw-points">+${meS.points ?? 0}점</div>
+          <div class="p-sub">축하합니다! 무대에서 강아지가 달려갔어요!</div>
+        </div>`;
+      }
+      const medal = (w) => w.rank === 1 ? '🐶' : (({ 2: '🥈', 3: '🥉' })[w.rank] || `${w.rank}위`);
+      const chips = winners.map((w) => `<span class="plw-chip">${medal(w)} ${esc(w.nickname)}</span>`).join('');
+      if (meS.participated || meS.rank) {
+        return `<div class="p-stage-view p-center p-callpuppy">
+          <div class="p-emoji">🐶</div>
+          <div class="p-title">${meS.rank ? `${meS.rank}위! 소리 점수 ${meS.score ?? 0}` : '아쉽지만 다음에!'}</div>
+          <div class="p-sub">${meS.rank === 2 ? '아깝게 2등! 다음엔 꼭 1등 🐶' : (meS.rank ? '다음에는 더 크게 외쳐 봐요!' : '다음에 꼭 참여해 주세요!')}<br>강아지 선택: ${chips || '없음'}</div>
+        </div>`;
+      }
+      return `<div class="p-stage-view p-center p-callpuppy">
+        <div class="p-emoji">🐶</div>
+        <div class="p-title">측정 끝!</div>
+        <div class="p-sub">강아지 선택: ${chips || '없음'}</div>
+      </div>`;
+    }
+    return `<div class="p-stage-view p-center p-callpuppy-idle">
+      <div class="pcp-idle-dog">🐶</div>
+      <div class="p-title">강아지 부르기</div>
+      <div class="p-sub">곧 시작! 폰 마이크로<br><b>"일루와~!!"</b> 크게 외쳐 주세요!<br><small>마이크 안 되면 버튼 연타!</small></div>
+    </div>`;
+  }
+
+  function bindCallPuppy(g) {
+    const btn = $('pcpTap');
+    if (!btn || g.status !== 'measuring') return;
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (!state || !state.game || state.game.status !== 'measuring') return;
+      const now = performance.now();
+      if (now - puppyTapAt < 130) return;
+      puppyTapAt = now;
+      if (navigator.vibrate) { try { navigator.vibrate(20); } catch (err) { /* ignore */ } }
+      btn.classList.remove('pop'); void btn.offsetWidth; btn.classList.add('pop');
+      puppySetMeter(Math.max(puppyLevel, 90));
+      socket.emit('player:input', { type: 'tap' }, (res) => {
+        if (res && res.ok) {
+          setText('pcpScore', res.score ?? '-');
+          setText('pcpRank', res.rank ?? '-');
+        } else if (res && res.message) {
+          toast(res.message);
+        }
+      });
+    });
+    startPuppyMic();
+  }
+
   /* ---- Generic plugin game ---- */
   function genericView(g) {
     return `<div class="p-stage-view p-generic">
@@ -1106,6 +1374,28 @@
     }
     if (g.id === 'blind_timer') { tickPlayTimers(); return; }
     if (g.id === 'color_reflex') { tickPlayTimers(); return; }
+    if (g.id === 'lucky_run') {
+      if (g.status === 'running') {
+        setText('plrRank', meS.rankNow ?? '-');
+        const pct = Math.max(0, Math.min(100, Number(meS.progressPct) || 0));
+        setText('plrPct', pct);
+        const r = $('plrRunner');
+        if (r) r.style.left = (4 + pct * 0.9).toFixed(1) + '%';
+        const live = $('plrLive');
+        if (live) {
+          live.innerHTML = (s.liveTop || []).map((x, i) => `<span class="plrl-item">${i + 1}위 ${esc(x.nickname)} <b>${x.progressPct}%</b></span>`).join('');
+        }
+      }
+      return;
+    }
+    if (g.id === 'call_puppy') {
+      if (g.status === 'measuring') {
+        setText('pcpScore', meS.score ?? 0);
+        setText('pcpRank', meS.rankNow ?? '-');
+      }
+      tickPlayTimers();
+      return;
+    }
     updateGenericView(g);
   }
 
@@ -1172,6 +1462,11 @@
           }
         }
       }
+    } else if (g.id === 'call_puppy' && g.status === 'measuring') {
+      const remain = Math.max(0, (s.endsAt || now) - now);
+      const t = $('pcpTimer');
+      if (t) t.textContent = (remain / 1000).toFixed(1);
+      if (puppyMicState !== 'on' && puppyLevel > 0) puppySetMeter(puppyLevel - 4);
     }
   }
 

@@ -279,7 +279,7 @@ def test_players_and_games(port):
     check(res.get("ok") is True, "MC(host) 입장", str(res)[:100])
     hs = host.latest()
     ids = [g["id"] for g in hs.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex"], "게임 7종 자동 등록", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy"], "게임 9종 자동 등록", ids)
 
     section("3) 참가자 입장 · 닉네임 검증")
     p1, p2, p3 = Player(base), Player(base), Player(base)
@@ -1137,7 +1137,7 @@ def test_new_games_e2e(port):
     check(res.get("ok") is True, "신규 게임 방(ng01) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex"], "무대 게임 목록에 신규 3종 포함(7종)", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy"], "무대 게임 목록에 신규 3종 포함(9종)", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -1504,6 +1504,405 @@ def test_new_games_team(port):
     host.close()
 
 
+def test_unit_extra_games():
+    section("18) 2차 신규 게임 2종 단위 검증 (🏃 경품 달리기 · 🐶 강아지 부르기)")
+    import random as _random
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from engine.room import Room
+    from games.lucky_run import LuckyRunGame
+    from games.call_puppy import CallPuppyGame
+
+    def new_room(names):
+        room = Room("unit2", lambda *a, **k: None)
+        players = []
+        for i, n in enumerate(names):
+            p, err = room.add_player(n)
+            assert p is not None, err
+            room.attach_player(p, f"u{i}")
+            players.append(p)
+        return room, players
+
+    # --- 🏃 경품 달리기: 옵션·서버 RNG 궤적·응원·당첨·제외·초기화 ---
+    room, ps = new_room(["민수", "지영", "철수", "영희"])
+    g = LuckyRunGame(room)
+    room.game = g
+    check(g.options == {"winners": 3, "excludeWinners": True}, "달리기: 기본 옵션 = 당첨 3명 · 이미 뽑힌 사람 제외 ON", g.options)
+    check([c["value"] for c in g.option_defs[0]["choices"]] == [1, 2, 3], "달리기: 당첨 인원 선택지 1/2/3명")
+    check([c["value"] for c in g.option_defs[1]["choices"]] == [True, False], "달리기: 제외 토글 ON/OFF 선택지")
+    r = g.start(100.0)
+    check(r.get("ok") is True and g.status == "running" and r["runners"] == 4, "달리기: 출발 → running · 4명 러너", r)
+    dur = g.race_duration
+    check(10.0 <= dur <= 14.0, "달리기: 경주 시간 약 10~14초", dur)
+    check(len(g.runners) == 4 and all(len(x["samples"]) >= 45 for x in g.runners), "달리기: 러너별 구간 진행률 샘플 생성", [len(x["samples"]) for x in g.runners])
+    check(all(x["samples"][0] == 0 and x["samples"][-1] == 1000 for x in g.runners), "달리기: 궤적은 0에서 시작해 1000(결승선)에서 끝남")
+    check(all(all(b >= a for a, b in zip(x["samples"], x["samples"][1:])) for x in g.runners), "달리기: 진행률은 항상 앞으로만(역주행 없음)")
+    check(len({x["finish_at"] for x in g.runners}) == 4 and sorted(x["finish_rank"] for x in g.runners) == [1, 2, 3, 4],
+          "달리기: 결승선 도착 시각 모두 다름 · 골인 순위 1~4", [x["finish_at"] for x in g.runners])
+    check([x["lane"] for x in g.runners] == [1, 2, 3, 4] and len({y["color"] for y in g.runners}) == 4, "달리기: 트랙 번호 1~4 · 러너 색상 구분")
+    check(any(x["boosts"] for x in g.runners) or any(x["stumbles"] for x in g.runners), "달리기: 부스터/삐끗 연출 구간 포함", [(len(x["boosts"]), len(x["stumbles"])) for x in g.runners])
+    hs = g.get_host_state(101.0)
+    check(len(hs["runners"]) == 4 and all("samples" in x for x in hs["runners"]) and hs["endsAt"] and hs["startedAt"] == 100000,
+          "달리기: 구간 샘플·시작/종료 시각 브로드캐스트", (hs.get("startedAt"), hs.get("endsAt")))
+    check(g.set_option("winners", 1).get("ok") is False, "달리기: 경주 중에는 옵션 변경 거부")
+    c0 = g.handle_input(ps[0], {"type": "cheer"}, 101.0)
+    check(c0.get("ok") is True and c0["cheers"] == 1 and g.last_cheer and g.last_cheer["lane"] == 1 and g.last_cheer["nickname"] == "민수",
+          "달리기: 경주 중 응원 접수 · 해당 러너 트랙에 이펙트", (c0, g.last_cheer))
+    for i in range(5):
+        g.handle_input(ps[0], {"type": "cheer"}, 101.1 + i * 0.1)
+    fast = g.handle_input(ps[0], {"type": "cheer"}, 101.65)
+    check(fast.get("error") == "too_fast", "달리기: 초당 응원 5회 초과 제한", fast)
+    check(g.runners[0]["samples"][-1] == 1000 and g.race_duration == dur, "달리기: 응원은 경주 결과에 영향 없음")
+    me1 = g.get_player_state(ps[0], 101.0)
+    check(me1["inRace"] is True and me1["lane"] == 1 and me1["color"] == g.runners[0]["color"] and me1["rankNow"] in (1, 2, 3, 4),
+          "달리기: 관객 개인 상태(트랙·색·현재 등수)", me1)
+    pub = g.get_player_public(101.0)
+    check(pub.get("winners") == [] and len(pub.get("liveTop", [])) == 3, "달리기: 경주 중 당첨자 비공개 · 실시간 TOP3만", pub.get("liveTop"))
+    check(ps[0].score == 0, "달리기: 경주 중에는 점수 없음")
+    order = sorted(g.runners, key=lambda x: x["finish_at"])
+    g.tick(100.0 + dur - 0.05)
+    check(g.status == "running", "달리기: 종료 시각 전에는 아직 running")
+    g.tick(100.0 + dur)
+    check(g.status == "done" and len(g.winners) == 3, "달리기: 종료 시각 → done · 3명 당첨", (g.status, len(g.winners)))
+    exp_order = [(x["nickname"], pts) for x, pts in zip(order[:3], [100, 70, 50])]
+    check([(w["nickname"], w["points"]) for w in g.winners] == exp_order, "달리기: 골인 순서대로 1등 100 · 2등 70 · 3등 50", [(w["nickname"], w["points"]) for w in g.winners])
+    score_map = {p.nickname: p.score for p in ps}
+    check(all(score_map[n] == pts for n, pts in exp_order) and score_map[order[3]["nickname"]] == 0, "달리기: 당첨자 기념 점수 반영(4등 0점)", score_map)
+    check(all(w["token"] in g.excluded for w in g.winners) and len(g.excluded) == 3, "달리기: 당첨자 3명 '이미 뽑힌 사람' 제외 목록에 추가")
+    w1 = g.get_player_state(room.participants[order[0]["token"]], 100 + dur)
+    check(w1["won"] is True and w1["rank"] == 1 and w1["mePoints"] == 100 and w1["finishRank"] == 1, "달리기: 1등 폰 상태 won=true · +100점", w1)
+    l1 = g.get_player_state(room.participants[order[3]["token"]], 100 + dur)
+    check(l1["won"] is False and l1["rank"] == 4 and l1["mePoints"] == 0, "달리기: 4등 폰 상태 won=false · 4위", l1)
+    hs_done = g.get_host_state(100 + dur)
+    check(len(hs_done["winners"]) == 3 and hs_done["winners"][0]["rank"] == 1 and hs_done["message"] is None, "달리기: 전광판 당첨자 상태", hs_done.get("winners"))
+    r2 = g.start(200.0)
+    check(r2.get("ok") is True and r2.get("runners") == 1 and g.runners[0]["token"] == order[3]["token"],
+          "달리기: 4명 중 당첨 3명 제외 → 남은 1명만 다음 경주 출전", (r2, [x["nickname"] for x in g.runners]))
+    g.tick(200.0 + g.race_duration)
+    check(len(g.winners) == 1 and len(g.excluded) == 4, "달리기: 2차전 1명 당첨 → 제외 4명")
+    r3 = g.start(260.0)
+    check(r3.get("ok") is False and "초기화" in r3.get("message", ""), "달리기: 제외 후 후보 0명 → 초기화 안내 반환", r3)
+    ctrls = g.get_controls(260.0)
+    check(any(c["action"] == "reset_winners" for c in ctrls), "달리기: MC 컨트롤에 '당첨자 목록 초기화' 버튼", [c["label"] for c in ctrls])
+    rs = g.handle_action("reset_winners", {}, 261.0)
+    check(rs.get("ok") is True and rs["cleared"] == 4 and len(g.excluded) == 0 and g.status == "idle", "달리기: 당첨자 목록 초기화 → 후보 복귀", rs)
+
+    room2, qs = new_room(["A", "B"])
+    g2 = LuckyRunGame(room2)
+    room2.game = g2
+    g2._rng = _random.Random(42)
+    g2.options["winners"] = 1
+    g2.start(0.0)
+    g2.tick(g2.race_duration)
+    winner_tok = g2.winners[0]["token"]
+    check(len(g2.winners) == 1 and g2.winners[0]["points"] == 100 and g2.excluded == {winner_tok}, "달리기: 당첨 1명 옵션 → 1등만 +100 · 제외 등록")
+    r_second = g2.start(50.0)
+    check(r_second.get("ok") is True and r_second["runners"] == 1 and g2.runners[0]["token"] != winner_tok,
+          "달리기: 제외 ON → 남은 1명만 다음 경주 출전", (r_second, [x["nickname"] for x in g2.runners]))
+    g2.tick(50.0 + g2.race_duration)
+    check(len(g2.excluded) == 2 and g2.start(120.0).get("ok") is False, "달리기: 전원 당첨 후 후보 0명 → 시작 거부")
+    so = g2.set_option("excludeWinners", False)
+    check(so.get("ok") is True and g2.options["excludeWinners"] is False, "달리기: '이미 뽑힌 사람 제외' OFF 옵션 변경", so)
+    r_off = g2.start(130.0)
+    check(r_off.get("ok") is True and r_off["runners"] == 2, "달리기: 제외 OFF → 당첨자도 다시 출전", r_off)
+
+    fin_orders = []
+    for _ in range(2):
+        rmt = Room("det", lambda *a, **k: None)
+        for i, n in enumerate(["a", "b", "c"]):
+            pp, _ = rmt.add_player(n)
+            rmt.attach_player(pp, f"d{i}")
+        gg = LuckyRunGame(rmt)
+        rmt.game = gg
+        gg._rng = _random.Random(123)
+        gg.start(0.0)
+        gg.tick(gg.race_duration)
+        fin_orders.append([w["nickname"] for w in gg.winners])
+    check(fin_orders[0] == fin_orders[1], "달리기: 같은 RNG 시드 → 같은 골인 순서(서버 결정론)", fin_orders)
+
+    # --- 🐶 강아지 부르기: 레벨 클램핑·점수 계산·속도 제한·마감·팀 통계 ---
+    room3, cps = new_room(["가", "나", "다"])
+    cp = CallPuppyGame(room3)
+    room3.game = cp
+    pre = cp.handle_input(cps[0], {"type": "sound", "level": 50}, 0.5)
+    check(pre.get("ok") is False and pre.get("error") == "not_measuring", "강아지: 시작 전 소리 입력 거부", pre)
+    r = cp.start(0.0)
+    check(r.get("ok") is True and cp.status == "measuring" and r["duration"] == 9.0, "강아지: 측정 시작 → measuring · 9초", r)
+    for i, lv in enumerate([80, 90, 100]):
+        cp.handle_input(cps[0], {"type": "sound", "level": lv}, 0.1 + i * 0.1)
+    st0 = cp.stats[cps[0].token]
+    check(st0["avg"] == 90.0 and st0["peak"] == 100.0 and st0["score"] == 94.0, "강아지: 점수 = 평균 90×0.6 + 최고 100×0.4 = 94.0", st0)
+    clamp_hi = cp.handle_input(cps[1], {"type": "sound", "level": 999}, 0.5)
+    clamp_lo = cp.handle_input(cps[1], {"type": "sound", "level": -50}, 0.6)
+    check(clamp_hi.get("ok") and clamp_hi["level"] == 100.0 and clamp_lo.get("ok") and clamp_lo["level"] == 0.0, "강아지: 서버에서 레벨 0~100 클램핑", (clamp_hi, clamp_lo))
+    bad = cp.handle_input(cps[1], {"type": "sound", "level": "loud"}, 0.7)
+    check(bad.get("ok") is False and bad.get("error") == "bad_level", "강아지: 숫자가 아닌 레벨 거부", bad)
+    res_fast = [cp.handle_input(cps[2], {"type": "sound", "level": 60}, 2.0 + i * 0.02) for i in range(20)]
+    okc = sum(1 for x in res_fast if x.get("ok"))
+    tf = sum(1 for x in res_fast if x.get("error") == "too_fast")
+    check(okc == 14 and tf == 6, "강아지: 마이크 레벨 초당 14회 초과 전송 차단", (okc, tf))
+    cp.stats[cps[2].token] = cp._blank_stats()
+    cp._sound_times[cps[2].token].clear()
+    taps = [cp.handle_input(cps[2], {"type": "tap"}, 3.2 + i * 0.05) for i in range(12)]
+    ok_tap = sum(1 for x in taps if x.get("ok"))
+    tap_tf = sum(1 for x in taps if x.get("error") == "too_fast")
+    check(ok_tap == 8 and tap_tf == 4, "강아지: 버튼 연타 초당 8회 초과 차단", (ok_tap, tap_tf))
+    check(cp.handle_input(cps[0], {"type": "bogus"}, 4.0).get("error") == "unknown_input", "강아지: 알 수 없는 입력 거부")
+    fin = cp.handle_action("finish", {}, 4.5)
+    check(fin.get("ok") is True and cp.status == "done", "강아지: MC '지금 마감' → done", fin)
+    check([(r["nickname"], r["score"], r["points"]) for r in cp.results] == [("가", 94.0, 150), ("다", 90.0, 100), ("나", 70.0, 70)],
+          "강아지: 점수 순 1등 150 · 2등 100 · 3등 70", [(r["nickname"], r["score"], r["points"]) for r in cp.results])
+    check([(p.nickname, p.score) for p in cps] == [("가", 150), ("나", 70), ("다", 100)], "강아지: 점수 반영", [(p.nickname, p.score) for p in cps])
+    w_me = cp.get_player_state(cps[0], 4.5)
+    check(w_me["won"] is True and w_me["rank"] == 1 and w_me["points"] == 150, "강아지: 우승자 폰 상태 won=true · +150", w_me)
+    l_me = cp.get_player_state(cps[1], 4.5)
+    check(l_me["won"] is False and l_me["rank"] == 3 and l_me["points"] == 70, "강아지: 3등 폰 상태 won=false · 3등", l_me)
+    hs2 = cp.get_host_state(4.5)
+    check(hs2["results"] and hs2["results"][0]["nickname"] == "가" and hs2["results"][0]["points"] == 150, "강아지: 전광판 우승자·결과", hs2.get("results", [])[:1])
+    check(cp.start(10.0).get("ok") is True and cp.stats == {} and cp.results == [], "강아지: '다시 하기' → 통계·결과 초기화")
+
+    room4, dps = new_room(["참여", "침묵"])
+    cp2 = CallPuppyGame(room4)
+    room4.game = cp2
+    cp2.start(0.0)
+    cp2.handle_input(dps[0], {"type": "sound", "level": 40}, 1.0)
+    cp2.tick(9.0)
+    check(cp2.status == "done" and len(cp2.results) == 1, "강아지: 9초 종료 시 자동 마감 · 소리 낸 사람만 결과", cp2.results)
+    silent = cp2.get_player_state(dps[1], 9.0)
+    check(silent["participated"] is False and silent["won"] is False and silent["rank"] is None, "강아지: 참여하지 않은 사람은 결과 없음", silent)
+
+    room5, eps = new_room(["청1", "청2", "백1", "백2"])
+    room5.team_mode = True
+    for nm, col in [("청팀", "#3b82f6"), ("백팀", "#ef4444")]:
+        room5.teams.append(room5._make_team(nm, col))
+    eps[0].team_id = room5.teams[0]["id"]
+    eps[1].team_id = room5.teams[0]["id"]
+    eps[2].team_id = room5.teams[1]["id"]
+    eps[3].team_id = room5.teams[1]["id"]
+    cp3 = CallPuppyGame(room5)
+    room5.game = cp3
+    cp3.start(0.0)
+    for p, lv in [(eps[0], 90), (eps[0], 90), (eps[1], 70), (eps[2], 60), (eps[3], 60)]:
+        cp3.handle_input(p, {"type": "sound", "level": lv}, 0.2)
+    cp3.tick(9.0)
+    ts = {t["name"]: t for t in cp3.team_stats}
+    check(ts.get("청팀", {}).get("avgScore") == 80.0 and ts.get("청팀", {}).get("bestPeak") == 90.0 and ts.get("백팀", {}).get("avgScore") == 60.0 and ts.get("백팀", {}).get("bestPeak") == 60.0,
+          "강아지: 팀 평균 80(청)·60(백) + 팀 최고 피크 90·60", cp3.team_stats)
+
+
+def test_extra_games_e2e(port):
+    section("16) 🏃 경품 달리기 추첨 · 🐶 강아지 부르기 (실서버 E2E)")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng03"
+    host = Host(base)
+    res = host.connect(room)
+    check(res.get("ok") is True, "2차 신규 게임 방(ng03) MC 입장", str(res)[:80])
+    st = host.latest()
+    ids = [g["id"] for g in st.get("gamesMeta", [])]
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy"],
+          "무대 게임 목록 9종(달리기 order 8 · 강아지 order 9)", ids)
+    p1, p2, p3 = Player(base), Player(base), Player(base)
+    for p in (p1, p2, p3):
+        p.connect()
+    for p, n in zip((p1, p2, p3), ("민수", "지영", "철수")):
+        r = p.join(room, n)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 3, timeout=5)
+    pp = {"민수": p1, "지영": p2, "철수": p3}
+
+    # ------------------------------------------------------------ 🏃 경품 달리기 추첨
+    res = host.action("select_game", {"gameId": "lucky_run"})
+    check(res.get("ok") is True, "경품 달리기 추첨 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "idle", timeout=3)
+    check(st is not None and st["game"]["options"] == {"winners": 3, "excludeWinners": True}, "달리기: 기본 옵션 3명 · 제외 ON", None if st is None else st["game"]["options"])
+    check(st is not None and st["game"]["state"]["candidateCount"] == 3 and len(st["game"]["state"]["runners"]) == 3, "달리기: 준비 화면 후보 3명 · 출발선 트랙")
+    check(st is not None and any(c["action"] == "reset_winners" for c in st["game"]["controls"]), "달리기: MC 컨트롤에 초기화 버튼")
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("runners") == 3 and 10.0 <= res.get("duration", 0) <= 14.0, "달리기: 출발 → 3명 · 경주 10~14초", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "running", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    check(gs.get("startedAt") and gs.get("endsAt") and gs["endsAt"] - gs["startedAt"] == gs["raceDurationMs"] and len(gs.get("runners", [])) == 3,
+          "달리기: 시작·종료 시각 브로드캐스트 · 러너 3명", None if st is None else gs.get("raceDurationMs"))
+    check(all(len(r["samples"]) >= 45 and r["samples"][0] == 0 and r["samples"][-1] == 1000 for r in gs.get("runners", [])),
+          "달리기: 서버 RNG 구간 샘플(0→1000) 전달")
+    ps1 = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "running" and s["game"]["me"].get("inRace") is True, timeout=3, since=0)
+    check(ps1 is not None and ps1["game"]["me"]["lane"] in (1, 2, 3) and ps1["game"]["me"]["color"] and ps1["game"]["me"]["progressPct"] >= 0,
+          "폰 화면: 내 트랙 번호·색·진행률", None if ps1 is None else ps1["game"]["me"])
+    ch = p1.input({"type": "cheer"})
+    check(ch.get("ok") is True and ch["cheers"] == 1, "달리기: 관객 '응원하기' 입력 접수", str(ch))
+    st_ch = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["state"].get("cheerCount", 0) >= 1 and s["game"]["state"].get("lastCheer"), timeout=3, since=since)
+    check(st_ch is not None and st_ch["game"]["state"]["lastCheer"]["nickname"] == "민수", "달리기: 전광판에 응원 이펙트 브로드캐스트")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "done", timeout=17, since=since)
+    check(st_done is not None, "달리기: 결승선 자동 골인(done)", None if st_done is None else st_done["game"]["status"])
+    gs = st_done["game"]["state"] if st_done else {}
+    wins = gs.get("winners", [])
+    check(len(wins) == 3 and [w["rank"] for w in wins] == [1, 2, 3] and [w["points"] for w in wins] == [100, 70, 50],
+          "달리기: 1등 100 · 2등 70 · 3등 50 당첨자 발표", wins)
+    check({w["nickname"] for w in wins} == {"민수", "지영", "철수"}, "달리기: 참가자 3명 골인 순서대로 당첨", [w["nickname"] for w in wins])
+    lb = {x["nickname"]: x["score"] for x in (st_done["leaderboard"] if st_done else [])}
+    check(lb == {w["nickname"]: w["points"] for w in wins}, "달리기: 순위표 점수 = 당첨 점수", lb)
+    for n, pg in pp.items():
+        res_st = pg.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "done" and s["game"]["me"].get("won") is not None, timeout=4, since=0)
+        exp = next((w for w in wins if w["nickname"] == n), None)
+        okp = res_st is not None and exp is not None and res_st["game"]["me"]["won"] is True and res_st["game"]["me"]["rank"] == exp["rank"] and res_st["you"]["score"] == exp["points"]
+        check(okp, f"폰 화면: {n} 당첨 축하 카드·등수·점수 반영", None if res_st is None else (res_st["game"]["me"], res_st["you"]["score"]))
+
+    since = len(host.states)
+    res2 = host.action("start")
+    check(res2.get("ok") is False and "초기화" in res2.get("message", ""), "달리기: 전원 당첨 후 후보 0명 → 초기화 안내", res2)
+    res3 = host.action("reset_winners")
+    st_idle = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "idle" and s["game"]["state"].get("candidateCount") == 3, timeout=3, since=since)
+    check(res3.get("ok") is True and res3.get("cleared") == 3 and st_idle is not None, "달리기: 당첨자 목록 초기화 → 후보 3명 복귀", res3)
+    opt = host.action("set_option", {"key": "winners", "value": 1})
+    check(opt.get("ok") is True, "달리기: 당첨 인원 1명으로 변경", opt)
+    since = len(host.states)
+    res4 = host.action("start")
+    st_run2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "running" and s["game"]["state"]["round"] == 2, timeout=3, since=since)
+    check(res4.get("ok") is True and st_run2 is not None and st_run2["game"]["state"]["winnersCount"] == 1, "달리기: 2번째 경주 출발(당첨 1명 옵션)")
+    res_end = host.action("end")
+    st_done2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "done" and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    w2 = st_done2["game"]["state"]["winners"] if st_done2 else []
+    check(res_end.get("ok") is True and len(w2) == 1 and w2[0]["rank"] == 1 and w2[0]["points"] == 100, "달리기: 2번째 경주 · 1명 당첨 → +100점", w2)
+    check(st_done2 is not None and st_done2["game"]["state"]["excludedCount"] == 1, "달리기: 초기화 후 새 당첨자 1명만 제외 목록에", None if st_done2 is None else st_done2["game"]["state"].get("excludedCount"))
+
+    # ------------------------------------------------------------ 🐶 강아지 부르기
+    host.action("reset_scores")
+    res = host.action("select_game", {"gameId": "call_puppy"})
+    check(res.get("ok") is True, "강아지 부르기 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "idle", timeout=3)
+    check(st is not None and st["game"]["controls"][0]["action"] == "start" and st["game"]["state"]["rankPoints"] == [150, 100, 70],
+          "강아지: 준비 상태 · 🎤 측정 시작 · 150/100/70점", None if st is None else st["game"]["controls"])
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("duration") == 9.0, "강아지: 측정 시작 → 9초", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "measuring", timeout=3, since=since)
+    check(st is not None and st["game"]["state"]["endsAt"] - st["game"]["state"]["startedAt"] == 9000, "강아지: 9초 측정 타이머 설정", None if st is None else st["game"]["state"])
+    ps1 = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "measuring", timeout=3, since=0)
+    check(ps1 is not None and ps1["game"]["state"].get("endsAt"), "폰 화면: 측정 중 상태·남은 시간 내려옴")
+    for _ in range(5):
+        r = p1.input({"type": "sound", "level": 95})
+        assert r.get("ok"), r
+        time.sleep(0.03)
+    for _ in range(5):
+        r = p2.input({"type": "sound", "level": 70})
+        assert r.get("ok"), r
+        time.sleep(0.03)
+    for _ in range(4):
+        r = p3.input({"type": "tap"})
+        assert r.get("ok"), r
+        time.sleep(0.14)
+    st_live = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["state"].get("liveTotal") == 3 and s["game"]["state"].get("live"), timeout=3, since=since)
+    live = st_live["game"]["state"]["live"] if st_live else []
+    check(st_live is not None and [(x["nickname"], x["score"]) for x in live] == [("민수", 95.0), ("지영", 70.0), ("철수", 90.0)],
+          "강아지: 실시간 참가자별 소리 막대·점수 브로드캐스트", [(x["nickname"], x["score"]) for x in live])
+    ps_live = p3.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "measuring" and s["game"]["me"].get("samples") == 4, timeout=3, since=0)
+    check(ps_live is not None and ps_live["game"]["me"]["score"] == 90.0 and ps_live["game"]["me"]["rankNow"] == 2, "폰 화면: 손터치 연타 점수·현재 순위", None if ps_live is None else ps_live["game"]["me"])
+    res_fin = host.action("finish")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "done", timeout=3, since=since)
+    gs = st_done["game"]["state"] if st_done else {}
+    rs = gs.get("results", [])
+    check(res_fin.get("ok") is True and [(r["nickname"], r["score"], r["points"]) for r in rs] == [("민수", 95.0, 150), ("철수", 90.0, 100), ("지영", 70.0, 70)],
+          "강아지: MC '지금 마감' → 소리 점수 순 TOP3 150·100·70점", [(r["nickname"], r["score"], r["points"]) for r in rs])
+    lb2 = {x["nickname"]: x["score"] for x in (st_done["leaderboard"] if st_done else [])}
+    check(lb2 == {"민수": 150, "지영": 70, "철수": 100}, "강아지: 순위표에 점수 반영", lb2)
+    for n, pg in pp.items():
+        res_st = pg.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "done" and s["game"]["me"].get("won") is not None, timeout=4, since=0)
+        exp = next((r for r in rs if r["nickname"] == n), None)
+        okp = res_st is not None and exp is not None and res_st["game"]["me"]["rank"] == exp["rank"] and res_st["game"]["me"]["won"] is (exp["rank"] == 1) and res_st["you"]["score"] == exp["points"]
+        check(okp, f"폰 화면: {n} 강아지 부르기 결과·점수 반영", None if res_st is None else (res_st["game"]["me"], res_st["you"]["score"]))
+    check(st_done is not None and st_done["game"]["controls"][0]["action"] == "start" and "다시" in st_done["game"]["controls"][0]["label"],
+          "강아지: 결과 후 '🔁 다시 하기' 컨트롤", None if st_done is None else st_done["game"]["controls"])
+
+    since = len(host.states)
+    res_again = host.action("start")
+    check(res_again.get("ok") is True and res_again.get("round") == 2, "강아지: '다시 하기' → 2회차 측정 시작", res_again)
+    st2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "measuring" and s["game"]["state"]["round"] == 2, timeout=3, since=since)
+    check(st2 is not None and st2["game"]["state"].get("liveTotal") == 0, "강아지: 2회차 통계 초기화", None if st2 is None else st2["game"]["state"].get("liveTotal"))
+    p1.input({"type": "tap"})
+    rapid = [p3.input({"type": "tap"}) for _ in range(12)]
+    okc = sum(1 for x in rapid if x.get("ok"))
+    tf = sum(1 for x in rapid if x.get("error") == "too_fast")
+    check(okc == 8 and tf == 4, "강아지: 연타 초당 8회 초과 차단(too_fast)", (okc, tf))
+    st_done2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "done" and s["game"]["state"].get("round") == 2, timeout=12, since=since)
+    check(st_done2 is not None and len(st_done2["game"]["state"]["results"]) == 2, "강아지: 9초 경과 시 자동 마감(done)", None if st_done2 is None else st_done2["game"]["state"].get("results"))
+
+    host.action("clear_game")
+    for p in (p1, p2, p3):
+        p.close()
+    host.close()
+
+
+def test_extra_games_team(port):
+    section("17) 👥 2차 신규 게임 2종 팀전 — 달리기 팀 배지 · 강아지 팀 소리 에너지")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng04"
+    host = Host(base)
+    host.connect(room)
+    host.action("team_toggle", {"enabled": True})
+    st = host.wait_state(lambda s: s.get("teamMode") is True and len(s.get("teams", [])) == 2, timeout=3)
+    teams = st["teams"] if st else []
+    t1, t2 = teams[0]["id"], teams[1]["id"]
+    pa, pb, pc, pd = Player(base), Player(base), Player(base), Player(base)
+    for p in (pa, pb, pc, pd):
+        p.connect()
+    for p, n, tid in ((pa, "민수", t1), (pb, "지영", t1), (pc, "철수", t2), (pd, "영희", t2)):
+        r = p.join(room, n, team_id=tid)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 4, timeout=5)
+
+    # ---- 🏃 경품 달리기 팀전
+    host.action("select_game", {"gameId": "lucky_run"})
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("runners") == 4, "달리기 팀전: 4명 출발", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "running", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    runners = gs.get("runners", [])
+    team_names = {r["nickname"]: (r.get("team") or {}).get("name") for r in runners}
+    check(team_names == {"민수": "청팀", "지영": "청팀", "철수": "백팀", "영희": "백팀"}, "달리기: 러너마다 팀 색상 배지 정보 포함", team_names)
+    psa = pa.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "running" and s["game"]["me"].get("team"), timeout=3, since=0)
+    check(psa is not None and psa["game"]["me"]["team"]["name"] == "청팀" and psa["game"]["me"]["lane"] == 1, "폰 화면: 내 트랙 옆 팀 배지", None if psa is None else psa["game"]["me"])
+    host.action("end")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "lucky_run" and s["game"]["status"] == "done", timeout=3, since=since)
+    wins = (st_done["game"]["state"]["winners"] if st_done else [])
+    tl = {t["id"]: t["total"] for t in (st_done["teamLeaderboard"] if st_done else [])}
+    exp1 = sum(w["points"] for w in wins if w["nickname"] in ("민수", "지영"))
+    exp2 = sum(w["points"] for w in wins if w["nickname"] in ("철수", "영희"))
+    check(len(wins) == 3 and [w["points"] for w in wins] == [100, 70, 50] and tl.get(t1) == exp1 and tl.get(t2) == exp2 and exp1 + exp2 == 220,
+          "달리기: 당첨 점수가 팀 총점에 자동 합산", ([(w["nickname"], w["points"]) for w in wins], tl))
+
+    # ---- 🐶 강아지 부르기 팀전
+    host.action("reset_scores")
+    host.action("select_game", {"gameId": "call_puppy"})
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("duration") == 9.0, "강아지 팀전: 측정 시작", res)
+    host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "measuring", timeout=3, since=since)
+    for p, lv in ((pa, 90), (pb, 80), (pc, 60), (pd, 60)):
+        p.input({"type": "sound", "level": lv})
+    res_fin = host.action("finish")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "done", timeout=3, since=since)
+    gs = st_done["game"]["state"] if st_done else {}
+    rs = gs.get("results", [])
+    check(res_fin.get("ok") is True and [(r["nickname"], r["points"]) for r in rs] == [("민수", 150), ("지영", 100), ("철수", 70), ("영희", 0)],
+          "강아지 팀전: 1등 150 · 2등 100 · 3등 70 · 4등 0", [(r["nickname"], r["points"]) for r in rs])
+    ts = {t["name"]: t for t in gs.get("teamStats", [])}
+    check(ts.get("청팀", {}).get("avgScore") == 85.0 and ts.get("청팀", {}).get("bestPeak") == 90.0 and ts.get("백팀", {}).get("avgScore") == 60.0 and ts.get("백팀", {}).get("bestPeak") == 60.0,
+          "강아지: 팀 평균(청 85·백 60) + 팀 최고 소리(90·60)", gs.get("teamStats"))
+    tl = {t["id"]: t["total"] for t in (st_done["teamLeaderboard"] if st_done else [])}
+    check(tl.get(t1) == 250 and tl.get(t2) == 70, "강아지: 점수가 팀 총점에 자동 합산(청 250 · 백 70)", tl)
+    psa = pa.wait_state(lambda s: s["game"] and s["game"]["id"] == "call_puppy" and s["game"]["status"] == "done" and s["game"]["me"].get("won") is True, timeout=3, since=0)
+    check(psa is not None and psa["game"]["me"]["points"] == 150 and psa["game"]["state"]["teamStats"] and psa["you"]["teamTotal"] == 250,
+          "폰 화면: 우승자 150점 · 팀 통계·팀 총점 표시", None if psa is None else (psa["game"]["me"], psa["you"].get("teamTotal")))
+
+    host.action("clear_game")
+    host.action("team_toggle", {"enabled": False})
+    for p in (pa, pb, pc, pd):
+        p.close()
+    host.close()
+
+
 def test_plugin_discovery():
     section("11) 게임 플러그인 자동 등록 (템플릿 복사 3단계)")
     tpl = open(os.path.join(ROOT, "games", "_template.py"), encoding="utf-8").read()
@@ -1533,7 +1932,10 @@ def main():
         test_team_mode(port)
         test_new_games_e2e(port)
         test_new_games_team(port)
+        test_extra_games_e2e(port)
+        test_extra_games_team(port)
         test_unit_new_games()
+        test_unit_extra_games()
         test_plugin_discovery()
     finally:
         proc.terminate()

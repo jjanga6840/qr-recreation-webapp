@@ -470,6 +470,14 @@ class Room:
                     return {"ok": False, "message": "게임을 먼저 선택해 주세요"}
                 return self.game.end(now)
 
+            # 게임별 커스텀 MC 동작 (예: lucky_run reset_winners, call_puppy finish)
+            if self.game is not None:
+                try:
+                    return self.game.handle_action(action, payload, now)
+                except Exception as exc:
+                    print(f"[room {self.code}] action error ({action}): {exc}")
+                    return {"ok": False, "error": "server_error"}
+
             return {"ok": False, "message": "알 수 없는 동작이에요"}
 
     # ------------------------------------------------------------------ tick
