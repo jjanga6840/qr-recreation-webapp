@@ -16,6 +16,10 @@
   let toastTimer = null;
   let pin = sessionStorage.getItem('qrr_host_pin') || '';
   let rollTimer = null;
+  let lbTab = 'team';            // 팀전 ON일 때 오른쪽 순위표 탭 ('team' | 'person')
+  let prevTeamMode = false;
+  let editingTeamId = null;      // 팀 이름 수정 중인 팀 id
+  let teamPanelSig = '';         // 팀 관리 패널 재렌더 판단용 (입력 중 깜빡임 방지)
 
   const socket = io({
     transports: ['polling', 'websocket'],   // 폴링으로 먼저 붙고 → 가능하면 WebSocket으로 자동 업그레이드
@@ -63,9 +67,10 @@
   }
 
   /* ------------------------------------------------------------- actions */
-  function sendAction(action, payload) {
+  function sendAction(action, payload, onOk) {
     socket.emit('host:action', { action, payload: payload || {} }, (res) => {
       if (res && res.ok === false) toast(res.message || '지금은 할 수 없어요');
+      else if (res && onOk) onOk(res);
     });
   }
 
@@ -100,26 +105,193 @@
     }
     $('danmaku-layer').classList.toggle('off', !state.danmakuEnabled);
 
+    renderTeamTopbar();
     renderLeaderboard();
+    renderTeamPanel();
     renderGameGrid();
     renderControls();
     renderNames();
     renderStage();
   }
 
+  /* --------------------------------------------------------------- teams */
+  function renderTeamTopbar() {
+    const btn = $('btnTeamMode');
+    const on = !!state.teamMode;
+    if (btn) {
+      if (on) {
+        btn.textContent = '👥 팀전 ON';
+        btn.classList.add('on');
+        btn.classList.remove('ghost');
+      } else {
+        btn.textContent = '👥 개인전';
+        btn.classList.remove('on');
+        btn.classList.add('ghost');
+      }
+      btn.title = on ? '눌러서 개인전으로 전환' : '눌러서 팀전 켜기 (관객이 직접 팀 선택)';
+    }
+    if (on !== prevTeamMode) {
+      prevTeamMode = on;
+      if (on) lbTab = 'team';
+      editingTeamId = null;
+      teamPanelSig = '';
+    }
+  }
+
   function renderLeaderboard() {
+    const on = !!state.teamMode;
+    const tabs = $('lbTabs');
+    const teamEl = $('teamLeaderboard');
     const el = $('leaderboard');
+    if (tabs) {
+      tabs.classList.toggle('hidden', !on);
+      tabs.querySelectorAll('.lb-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === lbTab));
+    }
+    const showTeam = on && lbTab === 'team';
+    if (teamEl) teamEl.classList.toggle('hidden', !showTeam);
+    if (el) el.classList.toggle('hidden', showTeam);
+    if (showTeam) { renderTeamLeaderboard(teamEl); return; }
+    renderPersonalLeaderboard(el);
+  }
+
+  function renderTeamLeaderboard(el) {
+    if (!el) return;
+    const tl = state.teamLeaderboard || [];
+    if (!tl.length) {
+      el.innerHTML = '<div class="lb-empty">아직 만든 팀이 없어요.<br>아래 팀 관리에서 팀을 추가해 보세요!</div>';
+      return;
+    }
+    const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+    el.innerHTML = tl.map((t) => {
+      const members = t.members || [];
+      const names = members.map((m) => esc(m.nickname));
+      const extra = (t.count || 0) > names.length ? ` +${t.count - names.length}` : '';
+      return `<div class="tlb-row ${t.rank <= 3 ? 'r' + t.rank : ''}">
+        <span class="tlb-rank">${medals[t.rank] || t.rank}</span>
+        <span class="tlb-body">
+          <span class="tlb-name"><span class="tlb-dot" style="background:${esc(t.color)}"></span>${esc(t.name)}</span>
+          <span class="tlb-members">${names.length ? names.join(' · ') + extra : '아직 팀원 없음'}</span>
+        </span>
+        <span class="tlb-meta">
+          <span class="tlb-count">${t.count ?? 0}명</span>
+          <span class="tlb-score">${t.total ?? 0}점</span>
+        </span>
+      </div>`;
+    }).join('');
+  }
+
+  function renderPersonalLeaderboard(el) {
+    if (!el) return;
     const lb = state.leaderboard || [];
     if (!lb.length) {
       el.innerHTML = '<li class="lb-empty">아직 참가자가 없어요.<br>QR을 찍고 입장해 보세요! 📱</li>';
       return;
     }
-    el.innerHTML = lb.slice(0, 10).map((p) => `
+    const teamMap = {};
+    (state.teams || []).forEach((t) => { teamMap[t.id] = t; });
+    el.innerHTML = lb.slice(0, 10).map((p) => {
+      const tt = state.teamMode && p.teamId ? teamMap[p.teamId] : null;
+      return `
       <li class="lb-row ${p.rank <= 3 ? 'r' + p.rank : ''}">
         <span class="lb-rank">${p.rank}</span>
-        <span class="lb-name">${esc(p.nickname)}${p.online ? '' : '<span class="off-dot" title="오프라인"></span>'}</span>
+        <span class="lb-name">${esc(p.nickname)}${p.online ? '' : '<span class="off-dot" title="오프라인"></span>'}${tt ? `<span class="lb-team-tag" style="background:${esc(tt.color)};color:${esc(tt.textColor)}">${esc(tt.name)}</span>` : ''}</span>
         <span class="lb-score">${p.score}</span>
-      </li>`).join('');
+      </li>`;
+    }).join('');
+  }
+
+  function renderTeamPanel() {
+    const panel = $('teamPanel');
+    if (!panel) return;
+    const on = !!state.teamMode;
+    panel.classList.toggle('hidden', !on);
+    if (!on) return;
+    const teams = state.teams || [];
+    const hint = $('teamCountHint');
+    if (hint) hint.textContent = `${teams.length} / ${state.maxTeams || 6}`;
+    const sig = JSON.stringify(teams.map((t) => [t.id, t.name, t.color])) + '|' + (editingTeamId || '');
+    if (sig === teamPanelSig) return;
+    teamPanelSig = sig;
+    const chips = $('teamChips');
+    if (!chips) return;
+    chips.innerHTML = teams.map((t) => {
+      if (t.id === editingTeamId) {
+        return `<div class="team-chip editing" data-id="${esc(t.id)}">
+          <span class="tc-dot" style="background:${esc(t.color)}"></span>
+          <input class="tc-edit-input" type="text" maxlength="12" value="${esc(t.name)}" autocomplete="off">
+          <button class="tc-btn tc-save" type="button" title="저장 (Enter)">✓</button>
+          <button class="tc-btn tc-cancel" type="button" title="취소 (Esc)">✕</button>
+        </div>`;
+      }
+      return `<div class="team-chip" data-id="${esc(t.id)}" style="--tc:${esc(t.color)};--ttc:${esc(t.textColor)}">
+        <span class="tc-dot" style="background:${esc(t.color)}"></span>
+        <span class="tc-name">${esc(t.name)}</span>
+        <button class="tc-btn tc-edit" type="button" title="이름 수정">✎</button>
+        <button class="tc-btn tc-del" type="button" title="팀 삭제">✕</button>
+      </div>`;
+    }).join('') || '<div class="lb-empty" style="margin:0">팀이 없어요. 아래에서 팀을 추가해 주세요.</div>';
+    bindTeamChipEvents();
+    const inp = chips.querySelector('.tc-edit-input');
+    if (inp) { inp.focus(); inp.select(); }
+  }
+
+  function bindTeamChipEvents() {
+    const chips = $('teamChips');
+    if (!chips) return;
+    chips.querySelectorAll('.tc-edit').forEach((b) => {
+      b.onclick = () => {
+        editingTeamId = b.closest('.team-chip').dataset.id;
+        teamPanelSig = '';
+        renderTeamPanel();
+      };
+    });
+    chips.querySelectorAll('.tc-del').forEach((b) => {
+      b.onclick = () => {
+        const id = b.closest('.team-chip').dataset.id;
+        const t = (state.teams || []).find((x) => x.id === id);
+        if (!t) return;
+        if (!confirm(`'${t.name}' 팀을 삭제할까요?\n이 팀에 속한 관객은 팀을 다시 골라야 해요.`)) return;
+        sendAction('team_remove', { id }, () => toast(`'${t.name}' 팀을 삭제했어요`));
+      };
+    });
+    chips.querySelectorAll('.tc-save').forEach((b) => {
+      b.onclick = () => saveTeamEdit(b.closest('.team-chip'));
+    });
+    chips.querySelectorAll('.tc-cancel').forEach((b) => {
+      b.onclick = () => { editingTeamId = null; teamPanelSig = ''; renderTeamPanel(); };
+    });
+    chips.querySelectorAll('.tc-edit-input').forEach((inp) => {
+      inp.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') { e.preventDefault(); saveTeamEdit(inp.closest('.team-chip')); }
+        else if (e.key === 'Escape') { editingTeamId = null; teamPanelSig = ''; renderTeamPanel(); }
+      });
+    });
+  }
+
+  function saveTeamEdit(chip) {
+    if (!chip) return;
+    const id = chip.dataset.id;
+    const inp = chip.querySelector('.tc-edit-input');
+    const name = (inp ? inp.value : '').trim();
+    if (!name) { toast('팀 이름을 입력해 주세요'); return; }
+    editingTeamId = null;
+    teamPanelSig = '';
+    sendAction('team_rename', { id, name }, (res) => {
+      if (res && res.team) toast(`팀 이름을 '${res.team.name}'(으)로 바꿨어요`);
+    });
+  }
+
+  function addTeamFromInput() {
+    const inp = $('teamAddInput');
+    if (!inp) return;
+    const name = inp.value.trim();
+    if (!name) { toast('새 팀 이름을 입력해 주세요'); inp.focus(); return; }
+    sendAction('team_add', { name }, (res) => {
+      inp.value = '';
+      if (res && res.team) toast(`'${res.team.name}' 팀을 추가했어요!`);
+      inp.focus();
+    });
   }
 
   function renderGameGrid() {
@@ -215,7 +387,7 @@
   function mountStage() {
     const stage = $('stage');
     const g = state.game;
-    if (!g) { stage.innerHTML = lobbySkeleton(); return; }
+    if (!g) { stage.innerHTML = lobbySkeleton(); fitStageText(); return; }
     if (g.status === 'idle') { stage.innerHTML = readySkeleton(g); return; }
     if (g.status === 'result' && ['tap_rush', 'ox_quiz', 'chosung_quiz'].includes(g.id)) {
       stage.innerHTML = resultSkeleton();
@@ -233,21 +405,27 @@
   function lobbySkeleton() {
     const qr = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
     return `<div class="stage-view lobby">
-      <div class="lobby-qr-card">
-        <div class="qr-frame"><img src="${qr}" alt="참가 QR 코드"></div>
-        <div class="qr-caption">📱 카메라로 스캔!</div>
-      </div>
-      <div class="lobby-info">
-        <div class="lobby-kicker">스마트폰으로 바로 참여 · 설치 X · 로그인 X</div>
-        <h1 class="lobby-title">QR 찍고<br><span class="grad">같이 놀자!</span></h1>
-        <div class="lobby-steps">
-          <div class="step"><b>1</b> QR 스캔</div>
-          <div class="step"><b>2</b> 닉네임 입력</div>
-          <div class="step"><b>3</b> 게임 시작!</div>
+      <div class="lobby-main">
+        <div class="lobby-qr-card">
+          <button type="button" class="qr-frame" title="눌러서 QR 크게 보기"><img src="${qr}" alt="참가 QR 코드"></button>
+          <div class="qr-caption">📱 카메라로 스캔! <span class="qr-zoom-hint">눌러서 크게 보기 🔍</span></div>
         </div>
-        <div class="room-code-big">방 코드 <span>${esc(ROOM)}</span></div>
-        <div class="join-url">${esc(BOOT.joinUrl || '')}</div>
-        <div class="lobby-count"><b id="lobbyOnline">0</b>명 접속 중 <span class="lobby-chips" id="lobbyChips"></span></div>
+        <div class="lobby-info">
+          <div class="lobby-kicker">스마트폰으로 바로 참여 · 설치 X · 로그인 X</div>
+          <h1 class="lobby-title">QR 찍고<br><span class="grad">같이 놀자!</span></h1>
+          <div class="lobby-steps">
+            <div class="step"><b>1</b> QR 스캔</div>
+            <div class="step"><b>2</b> 닉네임 입력</div>
+            <div class="step"><b>3</b> 게임 시작!</div>
+          </div>
+          <div class="room-code-big">방 코드 <span>${esc(ROOM)}</span></div>
+          <div class="lobby-count"><b id="lobbyOnline">0</b>명 접속 중 <span class="lobby-chips" id="lobbyChips"></span></div>
+          <button type="button" class="btn primary lobby-big-btn">🔍 QR 크게 보기</button>
+        </div>
+      </div>
+      <div class="join-url-wrap">
+        <span class="join-url-label">📱 접속 주소</span>
+        <div class="join-url" id="lobbyJoinUrl">${esc(BOOT.joinUrl || '')}</div>
       </div>
     </div>`;
   }
@@ -266,6 +444,7 @@
     return `<div class="stage-view result-screen">
       <div class="result-title">🏆 최종 순위</div>
       <div class="result-sub" id="resultSub"></div>
+      <div id="resultTeamChampion" class="team-champion hidden"></div>
       <div class="podium" id="podium"></div>
       <div class="result-rest" id="resultRest"></div>
       <div class="result-note">다음 게임도 기대해 주세요! 🎉</div>
@@ -386,7 +565,30 @@
   }
 
   function updateResult(g) {
-    setText('resultSub', `${g.emoji} ${g.name} 결과`);
+    const teamOn = !!state.teamMode;
+    setText('resultSub', `${g.emoji} ${g.name} 결과` + (teamOn ? ' · 👤 개인 TOP 3' : ''));
+    const champEl = $('resultTeamChampion');
+    if (champEl) {
+      const tl = teamOn ? (state.teamLeaderboard || []) : [];
+      const screen = champEl.closest('.result-screen');
+      if (screen) screen.classList.toggle('has-team', tl.length > 0);
+      if (tl.length) {
+        champEl.classList.remove('hidden');
+        const champ = tl[0];
+        const others = tl.slice(1);
+        champEl.innerHTML = `
+          <div class="tc-crown">👑 우승 팀</div>
+          <div class="tc-main">
+            <span class="tc-badge" style="background:${esc(champ.color)};color:${esc(champ.textColor)}">${esc(champ.name)}</span>
+            <span class="tc-total">${champ.total ?? 0}점</span>
+            <span class="tc-count">${champ.count ?? 0}명</span>
+          </div>
+          ${others.length ? `<div class="tc-others">${others.map((t) => `<span class="tc-chip"><i style="background:${esc(t.color)}"></i>${t.rank}위 ${esc(t.name)} <b>${t.total ?? 0}점</b> · ${t.count ?? 0}명</span>`).join('')}</div>` : ''}`;
+      } else {
+        champEl.classList.add('hidden');
+        champEl.innerHTML = '';
+      }
+    }
     const top = state.leaderboard || [];
     const podium = $('podium');
     const rest = $('resultRest');
@@ -606,12 +808,29 @@
     const layer = $('danmaku-layer');
     const el = document.createElement('div');
     el.className = 'dm';
+    // 팀전 ON이면 팀 색깔 배지: [청팀] 닉네임 | 메시지
+    const team = msg.team && msg.team.name ? msg.team : null;
+    if (team) {
+      const badge = document.createElement('span');
+      badge.className = 'dm-team';
+      badge.textContent = `[${team.name}]`;
+      badge.style.background = team.color || '#7c5cff';
+      badge.style.color = team.textColor || '#ffffff';
+      el.appendChild(badge);
+    }
     const nick = document.createElement('span');
     nick.className = 'dm-nick';
     nick.textContent = msg.nickname || '';
     const txt = document.createElement('span');
+    txt.className = 'dm-text';
     txt.textContent = msg.text || '';
     el.appendChild(nick);
+    if (team) {
+      const sep = document.createElement('span');
+      sep.className = 'dm-sep';
+      sep.textContent = '|';
+      el.appendChild(sep);
+    }
     el.appendChild(txt);
     el.style.color = msg.color || '#ffd166';
     el.style.animationName = 'none';   // 폭을 재는 동안에는 애니메이션을 시작하지 않음
@@ -698,6 +917,79 @@
   });
 
   /* -------------------------------------------------------------- buttons */
+  $('btnTeamMode').onclick = () => {
+    if (!state) return;
+    const next = !state.teamMode;
+    sendAction('team_toggle', { enabled: next }, () => {
+      toast(next ? '👥 팀전 ON! 관객이 폰에서 팀을 직접 골라요' : '👤 개인전으로 전환했어요');
+    });
+  };
+  $('teamAddBtn').onclick = addTeamFromInput;
+  $('teamAddInput').addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') { e.preventDefault(); addTeamFromInput(); }
+  });
+  $('lbTabs').querySelectorAll('.lb-tab').forEach((b) => {
+    b.onclick = () => { lbTab = b.dataset.tab; renderLeaderboard(); };
+  });
+
+  /* ---------------------------------------------------------- QR big modal */
+  function fitUrlText(el, maxPx) {
+    if (!el || !el.textContent) return;
+    el.style.fontSize = '';
+    const cs = getComputedStyle(el);
+    const base = parseFloat(cs.fontSize) || 16;
+    let size = Math.min(maxPx || base, base);
+    if (!(size > 0)) size = base;
+    el.style.fontSize = size.toFixed(1) + 'px';
+    const range = document.createRange();
+    const avail = () => {
+      const c = getComputedStyle(el);
+      return el.clientWidth - (parseFloat(c.paddingLeft) || 0) - (parseFloat(c.paddingRight) || 0) - 2;
+    };
+    let guard = 0;
+    while (el.clientWidth > 0 && size > 9 && guard < 40) {
+      range.selectNodeContents(el);
+      const w = range.getBoundingClientRect().width;
+      const a = avail();
+      if (w <= a || a <= 20) break;
+      size *= Math.max(0.82, Math.min(0.985, (a / w) * 0.99));
+      el.style.fontSize = size.toFixed(1) + 'px';
+      guard++;
+    }
+  }
+  function fitStageText() {
+    requestAnimationFrame(() => {
+      const u = $('lobbyJoinUrl');
+      if (u) fitUrlText(u, 40);
+    });
+  }
+  function openQrModal() {
+    const m = $('qrModal');
+    if (!m) return;
+    m.classList.remove('hidden');
+    requestAnimationFrame(() => fitUrlText($('qrModalUrl'), 44));
+    const c = $('qrModalClose');
+    if (c) c.focus({ preventScroll: true });
+  }
+  function closeQrModal() {
+    const m = $('qrModal');
+    if (m) m.classList.add('hidden');
+  }
+  $('btnQrBig').onclick = openQrModal;
+  $('qrModalClose').onclick = closeQrModal;
+  $('qrModal').addEventListener('click', (e) => { if (e.target === $('qrModal')) closeQrModal(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('qrModal').classList.contains('hidden')) closeQrModal();
+  });
+  $('footerQrBox').onclick = openQrModal;
+  $('footerQrBox').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openQrModal(); }
+  });
+  $('stage').addEventListener('click', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.qr-frame, .lobby-big-btn')) openQrModal();
+  });
+
   $('btnDanmakuToggle').onclick = () => {
     if (!state) return;
     sendAction('danmaku_toggle', { enabled: !state.danmakuEnabled });
@@ -730,10 +1022,20 @@
   tickClock();
   setInterval(tickClock, 1000);
   setInterval(tickTimers, 100);
-  window.addEventListener('resize', () => { /* 레인 위치는 다음 메시지부터 새 크기로 계산 */ });
+  window.addEventListener('resize', () => {
+    // 레인 위치는 다음 메시지부터 새 크기로 계산, URL 글씨는 새 폭에 맞춰 다시 맞춤
+    if (state && !state.game) fitStageText();
+    if (!$('qrModal').classList.contains('hidden')) {
+      requestAnimationFrame(() => fitUrlText($('qrModalUrl'), 44));
+    }
+  });
 
-  // footer QR
-  $('footerQr').src = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
+  // footer QR + 초대형 QR 모달 (QR 안의 URL·방 코드는 절대 바꾸지 않음)
+  const qrSrc = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
+  $('footerQr').src = qrSrc;
+  $('qrModalImg').src = qrSrc;
+  $('qrModalCode').textContent = ROOM;
+  $('qrModalUrl').textContent = BOOT.joinUrl || '';
 
   // (점검용) 개발자도구에서 연결 상태를 확인할 때 사용
   window.__qrr = { getSocket: () => socket, getState: () => state };

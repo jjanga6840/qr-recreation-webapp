@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -135,8 +136,11 @@ class Player:
     def connect(self, transports=("polling",)):
         self.sio.connect(self.url, transports=list(transports), wait_timeout=10)
 
-    def join(self, room="4829", nickname="", token=""):
-        res = self.sio.call("player:join", {"room": room, "nickname": nickname, "token": token}, timeout=10)
+    def join(self, room="4829", nickname="", token="", team_id=None):
+        payload = {"room": room, "nickname": nickname, "token": token}
+        if team_id is not None:
+            payload["teamId"] = team_id
+        res = self.sio.call("player:join", payload, timeout=10)
         if res.get("ok"):
             self.token = res.get("token")
             self.nickname = res.get("nickname")
@@ -646,6 +650,294 @@ def test_players_and_games(port):
     host.close()
 
 
+def test_team_mode(port):
+    section("12) 👥 팀전 — 자유 팀 설정 · 관객 직접 팀 선택 · 총점 합산 · 팀 배지 탄막")
+    base = f"http://127.0.0.1:{port}"
+    room = "tm01"
+
+    def since_of(*players):
+        return tuple(len(p.states) for p in players)
+
+    def wait_from(player, idx, pred, timeout=4):
+        return player.wait_state(pred, timeout=timeout, since=idx)
+
+    # 1) 개인전 기본 상태에서 먼저 입장 (기존 동작 유지)
+    host = Host(base)
+    res = host.connect(room)
+    check(res.get("ok") is True, "팀전 테스트 방(tm01) MC 입장", str(res)[:80])
+    st = host.latest()
+    check(st is not None and st.get("room") == room and st.get("teamMode") is False and st.get("teams") == [],
+          "방 기본값은 개인전 (teamMode=false, teams=[])", None if st is None else (st.get("teamMode"), st.get("teams")))
+
+    pa, pb, pc = Player(base), Player(base), Player(base)
+    for p in (pa, pb, pc):
+        p.connect()
+    ra = pa.join(room, "민수")
+    rb = pb.join(room, "지영")
+    rc = pc.join(room, "철수")
+    check(ra.get("ok") and rb.get("ok") and rc.get("ok"), "개인전에서는 팀 없이 바로 입장 (기존 동작 유지)",
+          f"{ra.get('ok')} {rb.get('ok')} {rc.get('ok')}")
+    check(ra.get("state", {}).get("you", {}).get("teamId") is None and ra.get("state", {}).get("teamMode") is False,
+          "개인전 입장 상태에 팀 정보 없음", ra.get("state", {}).get("you"))
+    st = host.wait_state(lambda s: s["onlineCount"] == 3, timeout=5, since=0)
+    check(st is not None and st.get("teamLeaderboard") == [], "개인전 무대 상태에 팀 순위표 비어 있음",
+          None if st is None else st.get("teamLeaderboard"))
+
+    r = host.action("team_add", {"name": "청팀"})
+    check(r.get("ok") is False, "개인전에서는 팀 설정 거부", str(r))
+
+    # 2) 팀전 ON → 기본 2팀(청팀·백팀) + 색상 자동
+    since = len(host.states)
+    r = host.action("team_toggle", {"enabled": True})
+    check(r.get("ok") is True and r.get("enabled") is True, "MC: 팀전 ON 토글", str(r))
+    st = host.wait_state(lambda s: s.get("teamMode") is True and len(s.get("teams", [])) == 2, timeout=3, since=since)
+    check(st is not None, "무대 화면에 팀전 ON 즉시 반영")
+    teams = st["teams"] if st else []
+    check([t["name"] for t in teams] == ["청팀", "백팀"], "기본 팀: 청팀 · 백팀", [t["name"] for t in teams])
+    check(len({t["color"] for t in teams}) == 2 and all(str(t["color"]).startswith("#") for t in teams),
+          "팀별 색상 자동 지정", [t.get("color") for t in teams])
+    t1, t2 = teams[0]["id"], teams[1]["id"]
+
+    # 3) 팀 이름 자유 입력(수정) · 검증
+    r = host.action("team_rename", {"id": t1, "name": "1조 호랑이"})
+    check(r.get("ok") is True and r["team"]["name"] == "1조 호랑이", "팀 이름 자유 수정: 청팀 → 1조 호랑이", str(r)[:120])
+    r = host.action("team_rename", {"id": t2, "name": "2조 독수리"})
+    check(r.get("ok") is True and r["team"]["name"] == "2조 독수리", "팀 이름 자유 수정: 백팀 → 2조 독수리", str(r)[:120])
+    r = host.action("team_rename", {"id": t2, "name": "1조 호랑이"})
+    check(r.get("ok") is False and "이름" in r.get("message", ""), "중복 팀 이름 거부", str(r))
+    r = host.action("team_rename", {"id": t2, "name": "   "})
+    check(r.get("ok") is False, "빈 팀 이름 거부", str(r))
+    r = host.action("team_rename", {"id": "no_team", "name": "아무팀"})
+    check(r.get("ok") is False, "없는 팀 수정 거부", str(r))
+
+    # 4) 팀 추가 (최대 6팀) · 삭제 (최소 1팀)
+    added = []
+    for nm in ["3조 고양이", "4조 매", "5조 늑대", "6조 상어"]:
+        r = host.action("team_add", {"name": nm})
+        check(r.get("ok") is True, f"팀 추가: {nm}", str(r)[:100])
+        if r.get("ok"):
+            added.append(r["team"])
+    r = host.action("team_add", {"name": "7조 초과"})
+    check(r.get("ok") is False and "6" in r.get("message", ""), "최대 6팀 초과 거부", str(r))
+    st = host.wait_state(lambda s: len(s.get("teams", [])) == 6, timeout=3)
+    colors = [t["color"] for t in (st["teams"] if st else [])]
+    check(len(set(colors)) == 6, "6팀 모두 서로 다른 색상 자동 지정", colors)
+    for t in added:
+        r = host.action("team_remove", {"id": t["id"]})
+        check(r.get("ok") is True, f"팀 삭제: {t['name']}", str(r)[:80])
+    since = len(host.states)
+    st = host.wait_state(lambda s: [t["name"] for t in s.get("teams", [])] == ["1조 호랑이", "2조 독수리"], timeout=3, since=since)
+    check(st is not None and len(st["teams"]) == 2,
+          "팀 삭제 후 2팀 유지", None if st is None else [t["name"] for t in st["teams"]])
+    r = host.action("team_remove", {"id": t1})
+    check(r.get("ok") is True, "1조 호랑이 삭제 → 1팀 남음", str(r))
+    r = host.action("team_remove", {"id": t2})
+    check(r.get("ok") is False and "최소" in r.get("message", ""), "마지막 1팀은 삭제 불가", str(r))
+    r = host.action("team_rename", {"id": t2, "name": "1조 호랑이"})
+    check(r.get("ok") is True, "남은 팀을 1조 호랑이로 수정", str(r)[:80])
+    team_a = t2
+    since = len(host.states)
+    r = host.action("team_add", {"name": "2조 독수리"})
+    check(r.get("ok") is True, "2조 독수리 다시 추가", str(r)[:80])
+    team_b = r["team"]["id"] if r.get("ok") else None
+    st = host.wait_state(lambda s: {t["id"]: t["name"] for t in s.get("teams", [])}.get(team_b) == "2조 독수리", timeout=3, since=since)
+    names_now = {t["id"]: t["name"] for t in (st["teams"] if st else [])}
+    check(names_now.get(team_a) == "1조 호랑이" and names_now.get(team_b) == "2조 독수리",
+          "최종 2팀: 1조 호랑이 · 2조 독수리", names_now)
+
+    # 5) 이미 입장한 관객이 직접 팀 선택/변경
+    ia, ib = since_of(pa, pb)
+    r = pa.sio.call("player:set_team", {"teamId": team_b}, timeout=10)
+    check(r.get("ok") is True and r.get("teamName") == "2조 독수리", "이미 입장한 관객: 팀 선택 (민수 → 2조 독수리)", str(r)[:100])
+    sa = wait_from(pa, ia, lambda s: s.get("you", {}).get("teamId") == team_b)
+    check(sa is not None and sa["you"]["teamName"] == "2조 독수리", "폰 상태에 선택한 팀 반영", None if sa is None else sa["you"])
+    ia = len(pa.states)
+    r = pa.sio.call("player:set_team", {"teamId": team_a}, timeout=10)
+    check(r.get("ok") is True and r.get("teamName") == "1조 호랑이", "관객이 팀 바로 변경 (민수 → 1조 호랑이)", str(r)[:100])
+    r = pb.sio.call("player:set_team", {"teamId": team_b}, timeout=10)
+    check(r.get("ok") is True and r.get("teamName") == "2조 독수리", "지영 → 2조 독수리 선택", str(r)[:100])
+    sa = wait_from(pa, ia, lambda s: s.get("you", {}).get("teamId") == team_a and s.get("you", {}).get("teamCount") == 1)
+    check(sa is not None and sa["you"]["teamName"] == "1조 호랑이" and sa["you"]["teamTotal"] == 0 and sa["you"]["teamRank"] == 1,
+          "폰 상태: 내 팀 배지 정보(팀명·총점·등수·인원)", None if sa is None else sa["you"])
+    r = pa.sio.call("player:set_team", {"teamId": "no_such"}, timeout=10)
+    check(r.get("ok") is False, "없는 팀 선택 거부", str(r))
+    st = host.wait_state(lambda s: any(t["id"] == team_a and t["count"] == 1 for t in s.get("teams", []))
+                          and any(t["id"] == team_b and t["count"] == 1 for t in s.get("teams", [])), timeout=3)
+    check(st is not None, "무대 팀 순위표에 팀별 인원수 반영 (각 1명)",
+          None if st is None else [(t["name"], t["count"]) for t in st["teams"]])
+
+    # 6) 새 관객 입장: 팀전 ON이면 팀 선택 필수
+    pd = Player(base)
+    pd.connect()
+    bad = pd.join(room, "영희")
+    check(bad.get("ok") is False and bad.get("error") == "team_required", "팀전 ON: 팀 없이 입장 거부", str(bad)[:100])
+    bad = pd.join(room, "영희", team_id="nope")
+    check(bad.get("ok") is False and bad.get("error") == "team_required", "없는 팀으로 입장 거부", str(bad)[:100])
+    rd = pd.join(room, "영희", team_id=team_a)
+    check(rd.get("ok") is True and rd["state"]["you"]["teamId"] == team_a and rd["state"]["you"]["teamName"] == "1조 호랑이",
+          "팀을 직접 고른 관객 입장 (영희 → 1조 호랑이)", str(rd)[:120])
+    st = host.wait_state(lambda s: any(t["id"] == team_a and t["count"] == 2 for t in s.get("teams", [])), timeout=3)
+    check(st is not None, "1조 호랑이 인원 2명으로 갱신", None if st is None else [(t["name"], t["count"]) for t in st["teams"]])
+
+    # 7) /api/config · /play 부트에 팀 설정 내려줌 + /host UI 존재
+    cfg = requests.get(f"{base}/api/config?room={room}", timeout=5).json()
+    check(cfg.get("teamMode") is True and {t["name"] for t in cfg.get("teams", [])} == {"1조 호랑이", "2조 독수리"},
+          "/api/config 에 팀전 설정 포함", cfg.get("teams"))
+    play_html = requests.get(f"{base}/play?room={room}", timeout=5).text
+    m = re.search(r"window\.__BOOT__ = (\{.*?\});", play_html)
+    boot = json.loads(m.group(1)) if m else {}
+    check(boot.get("teamMode") is True and {t["name"] for t in boot.get("teams", [])} == {"1조 호랑이", "2조 독수리"},
+          "/play 초기 부트에 팀 선택 정보 포함", boot.get("teams"))
+    host_html = requests.get(f"{base}/host?room={room}", timeout=5).text
+    check("QR 크게 보기" in host_html and "qrModal" in host_html and "btnTeamMode" in host_html and "teamPanel" in host_html,
+          "/host 화면에 QR 크게 보기 모달·팀전 UI 포함")
+
+    # 8) 팀전 탄막: 팀 색깔 배지 정보 + 무소속은 배지 없음
+    dm_since = len(host.danmaku)
+    r = pa.danmaku("1조 화이팅! 🔥")
+    check(r.get("ok") is True and r.get("team", {}).get("name") == "1조 호랑이", "팀전 탄막 전송 응답에 팀 정보", str(r)[:140])
+    got = wait_until(lambda: next((m for m in host.danmaku[dm_since:] if m["text"] == "1조 화이팅! 🔥"), None), timeout=4)
+    check(got is not None and got.get("nickname") == "민수" and got.get("team", {}).get("id") == team_a
+          and got["team"].get("name") == "1조 호랑이" and str(got["team"].get("color", "")).startswith("#"),
+          "무대 탄막에 팀 배지 정보(팀명·색상) 포함", str(got)[:160])
+    rc = pc.danmaku("무소속도 응원!")
+    check(rc.get("ok") is True, "팀 없는 관객 탄막 전송", str(rc)[:100])
+    got_c = wait_until(lambda: next((m for m in host.danmaku[dm_since:] if m["text"] == "무소속도 응원!"), None), timeout=4)
+    check(got_c is not None and not got_c.get("team"), "팀 없는 관객 탄막에는 팀 배지 없음", str(got_c)[:120])
+
+    # 9) 게임 점수 → 팀 총점 자동 합산 (OX 1번: 1조 2명 정답, 2조 1명 오답)
+    res = host.action("select_game", {"gameId": "ox_quiz"})
+    check(res.get("ok") is True, "OX 퀴즈 선택", str(res))
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True, "OX 퀴즈 시작", str(res))
+    st = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "ox_quiz" and s["game"]["status"] == "question"
+                         and s["game"]["state"]["round"] == 1, timeout=3, since=since)
+    check(st is not None, "1번 문제 출제", None if st is None else st["game"]["status"])
+    time.sleep(0.15)
+    pa.input({"type": "answer", "value": True})    # q1 정답 O → 1조
+    time.sleep(0.15)
+    pd.input({"type": "answer", "value": True})    # q1 정답 O → 1조 (영희)
+    time.sleep(0.15)
+    pb.input({"type": "answer", "value": False})   # q1 오답 X → 2조
+    time.sleep(0.3)
+    host.action("next")
+    st = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "ox_quiz" and s["game"]["status"] == "reveal"
+                         and s["game"]["state"].get("round") == 1, timeout=3, since=since)
+    check(st is not None, "정답 공개", None if st is None else st["game"]["status"])
+    gains = {g["nickname"]: g for g in (st["game"]["state"].get("gains", []) if st else [])}
+    g_m, g_d, g_b = gains.get("민수", {}), gains.get("영희", {}), gains.get("지영", {})
+    check(g_m.get("correct") is True and g_d.get("correct") is True and g_b.get("correct") is False,
+          "민수·영희 정답(+), 지영 오답(0)", gains)
+    team_a_total = g_m.get("gained", 0) + g_d.get("gained", 0)
+    tl = {t["id"]: t for t in (st.get("teamLeaderboard", []) if st else [])}
+    check(team_a_total > 0 and tl.get(team_a, {}).get("total") == team_a_total and tl.get(team_a, {}).get("count") == 2,
+          "팀 총점 = 소속 참가자 점수 합 (1조 = 민수 + 영희)", tl.get(team_a))
+    check(tl.get(team_b, {}).get("total") == 0 and tl.get(team_b, {}).get("count") == 1,
+          "2조 총점 0 (지영 오답)", tl.get(team_b))
+    check(st["teamLeaderboard"][0]["id"] == team_a and st["teamLeaderboard"][0]["rank"] == 1
+          and st["teamLeaderboard"][1]["id"] == team_b and st["teamLeaderboard"][1]["rank"] == 2,
+          "팀 순위표: 총점 내림차순 · 등수", [(t["rank"], t["name"], t["total"]) for t in st["teamLeaderboard"]])
+    ia, ib = since_of(pa, pb)
+    time.sleep(0.45)   # 플레이어 상태 스로틀(0.3초) 대기
+    sa = wait_from(pa, ia, lambda s: s.get("you", {}).get("teamTotal") == team_a_total)
+    check(sa is not None and sa["you"]["teamRank"] == 1 and sa["you"]["teamCount"] == 2 and sa["you"]["score"] == g_m.get("gained", 0),
+          "폰 화면: 내 점수와 내 팀 총점·등수 함께 갱신", None if sa is None else sa["you"])
+    sb = wait_from(pb, ib, lambda s: s.get("you", {}).get("teamRank") == 2 and s.get("you", {}).get("teamTotal") == 0)
+    check(sb is not None and sb["you"]["teamName"] == "2조 독수리", "폰 화면: 지영 2조 총점 0·2등", None if sb is None else sb["you"])
+
+    # 2차: 2조 지영이 정답 → 2조 총점에도 합산
+    host.action("next")
+    st = host.wait_state(lambda s: s.get("game") and s["game"]["state"].get("round") == 2
+                         and s["game"]["status"] == "question", timeout=3, since=since)
+    check(st is not None, "2번 문제 출제", None if st is None else st["game"]["status"])
+    time.sleep(0.2)
+    pb.input({"type": "answer", "value": False})   # q2 정답 X → 2조 지영
+    time.sleep(0.3)
+    host.action("next")
+    st = host.wait_state(lambda s: s.get("game") and s["game"]["status"] == "reveal"
+                         and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    gains2 = {g["nickname"]: g for g in (st["game"]["state"].get("gains", []) if st else [])}
+    team_b_total = gains2.get("지영", {}).get("gained", 0)
+    check(team_b_total > 0, "2번 문제 지영 정답 점수 획득", gains2)
+    tl2 = {t["id"]: t for t in (st.get("teamLeaderboard", []) if st else [])}
+    check(tl2.get(team_b, {}).get("total") == team_b_total and tl2.get(team_a, {}).get("total") == team_a_total,
+          "2조 총점에 지영 점수 합산 (1조 총점은 그대로)", {k: (v["name"], v["total"]) for k, v in tl2.items()})
+    ib = len(pb.states)
+    time.sleep(0.45)
+    sb = wait_from(pb, ib, lambda s: s.get("you", {}).get("teamTotal") == team_b_total)
+    check(sb is not None and sb["you"]["score"] == team_b_total, "폰 화면: 지영 내 점수 = 2조 총점", None if sb is None else sb["you"])
+
+    # 10) 점수 초기화 → 팀 총점도 즉시 0
+    ia = len(pa.states)
+    r = host.action("reset_scores")
+    check(r.get("ok") is True, "점수 초기화", str(r))
+    st = host.wait_state(lambda s: s.get("teamLeaderboard") and all(t["total"] == 0 for t in s["teamLeaderboard"]),
+                         timeout=3, since=since)
+    check(st is not None, "점수 초기화 즉시 팀 총점도 0으로 동기화", None if st is None else [(t["name"], t["total"]) for t in st["teamLeaderboard"]])
+    time.sleep(0.4)
+    sa = wait_from(pa, ia, lambda s: s.get("you", {}).get("teamTotal") == 0 and s.get("you", {}).get("score") == 0)
+    check(sa is not None, "폰 화면 팀 총점·내 점수 0 갱신", None if sa is None else sa["you"])
+    r = host.action("end")
+    check(r.get("ok") is True, "OX 게임 종료 → 결과 화면", str(r))
+    st = host.wait_state(lambda s: s.get("game") and s["game"]["status"] == "result" and s.get("teamMode") is True,
+                         timeout=3, since=since)
+    check(st is not None and len(st.get("teamLeaderboard", [])) == 2, "결과 화면에도 팀 순위표 데이터 제공", None if st is None else st.get("teamLeaderboard"))
+    host.action("clear_game")
+
+    # 11) 팀 이름 변경은 탄막 배지·폰 상태에도 즉시 반영
+    ib = len(pb.states)
+    r = host.action("team_rename", {"id": team_b, "name": "독수리팀"})
+    check(r.get("ok") is True, "팀 이름 변경: 2조 독수리 → 독수리팀", str(r)[:80])
+    time.sleep(0.4)
+    sb = wait_from(pb, ib, lambda s: s.get("you", {}).get("teamName") == "독수리팀")
+    check(sb is not None, "이름 바뀐 팀이 관객 폰 상태에 즉시 반영", None if sb is None else sb["you"].get("teamName"))
+    time.sleep(2.05)   # 지영 탄막 쿨타임 회피
+    dm_since = len(host.danmaku)
+    r = pb.danmaku("독수리 화이팅!")
+    got_b = wait_until(lambda: next((m for m in host.danmaku[dm_since:] if m["text"] == "독수리 화이팅!"), None), timeout=4)
+    check(r.get("ok") is True and got_b is not None and got_b.get("team", {}).get("name") == "독수리팀",
+          "변경된 팀 이름이 탄막 배지에 반영", str(got_b)[:140])
+    r = host.action("team_rename", {"id": team_b, "name": "2조 독수리"})
+    check(r.get("ok") is True, "팀 이름 원복: 2조 독수리", str(r)[:80])
+
+    # 12) 팀 삭제 시 소속 관객은 무소속 → 다시 팀 선택 가능
+    ib = len(pb.states)
+    r = host.action("team_remove", {"id": team_b})
+    check(r.get("ok") is True, "2조 독수리 삭제", str(r))
+    time.sleep(0.4)
+    sb = wait_from(pb, ib, lambda s: s.get("you", {}).get("teamId") is None)
+    check(sb is not None, "삭제된 팀의 관객은 팀 없음 상태로 갱신", None if sb is None else sb["you"].get("teamId"))
+    r = host.action("team_add", {"name": "2조 독수리"})
+    team_b = r["team"]["id"] if r.get("ok") else None
+    check(r.get("ok") is True and team_b, "2조 독수리 새로 추가", str(r)[:80])
+    r = pb.sio.call("player:set_team", {"teamId": team_b}, timeout=10)
+    check(r.get("ok") is True and r.get("teamName") == "2조 독수리", "새로 만든 2조 독수리로 다시 선택", str(r)[:100])
+
+    # 13) 팀전 OFF → 개인전 복귀 (기존 동작 유지)
+    ia = len(pa.states)
+    r = host.action("team_toggle", {"enabled": False})
+    check(r.get("ok") is True and r.get("enabled") is False, "MC: 팀전 OFF → 개인전", str(r))
+    st = host.wait_state(lambda s: s.get("teamMode") is False, timeout=3)
+    check(st is not None, "무대 화면에 개인전 반영", None if st is None else st.get("teamMode"))
+    time.sleep(0.4)
+    sa = wait_from(pa, ia, lambda s: s.get("teamMode") is False)
+    check(sa is not None and sa.get("teams") == [] and sa.get("you", {}).get("teamId") is None,
+          "개인전 복귀 시 폰 화면에 팀 정보 숨김", None if sa is None else (sa.get("teamMode"), sa.get("teams"), sa.get("you", {}).get("teamId")))
+    pf = Player(base)
+    pf.connect()
+    rf = pf.join(room, "새친구")
+    check(rf.get("ok") is True and rf["state"]["you"]["teamId"] is None, "개인전 복귀 후 팀 없이 입장 가능", str(rf)[:100])
+    r = pf.sio.call("player:set_team", {"teamId": team_a}, timeout=10)
+    check(r.get("ok") is False, "개인전에서는 팀 변경 거부", str(r))
+    cfg = requests.get(f"{base}/api/config?room={room}", timeout=5).json()
+    check(cfg.get("teamMode") is False and cfg.get("teams") == [], "개인전 /api/config 에 팀 숨김", cfg.get("teams"))
+
+    for p in (pa, pb, pc, pd, pf):
+        p.close()
+    host.close()
+
+
 def test_plugin_discovery():
     section("11) 게임 플러그인 자동 등록 (템플릿 복사 3단계)")
     tpl = open(os.path.join(ROOT, "games", "_template.py"), encoding="utf-8").read()
@@ -672,6 +964,7 @@ def main():
         test_http_and_proxy(port)
         test_websocket_upgrade(port)
         test_players_and_games(port)
+        test_team_mode(port)
         test_plugin_discovery()
     finally:
         proc.terminate()

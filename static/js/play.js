@@ -6,6 +6,7 @@
   const ROOM = String(BOOT.room || '4829');
   const STORE_TOKEN = 'qrr_token_v1';
   const STORE_NICK = 'qrr_nick_v1';
+  const STORE_TEAM = `qrr_team_v1_${ROOM}`;
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
@@ -24,6 +25,13 @@
   let dmCooldownEnd = 0;
   let confettiFired = false;
 
+  // 팀전 상태 (입장 화면 팀 선택 + 참가 중 팀 변경)
+  let joinTeamMode = false;
+  let joinTeams = [];
+  let selectedTeamId = '';
+  let teamSheetOpen = false;
+  let roomPollTimer = null;
+
   const serverNow = () => Date.now() + clockOffset;
 
   /* ------------------------------------------------------------ storage */
@@ -38,6 +46,14 @@
   function loadSession() {
     try { return { token: localStorage.getItem(STORE_TOKEN) || '', nick: localStorage.getItem(STORE_NICK) || '' }; }
     catch (e) { return { token: '', nick: '' }; }
+  }
+  function loadTeamSelection() {
+    try { return localStorage.getItem(STORE_TEAM) || ''; } catch (e) { return ''; }
+  }
+  function saveTeamSelection(id) {
+    try {
+      if (id) localStorage.setItem(STORE_TEAM, id); else localStorage.removeItem(STORE_TEAM);
+    } catch (e) { /* ignore */ }
   }
 
   /* -------------------------------------------------------------- socket */
@@ -66,20 +82,23 @@
       $('view-main').classList.add('hidden');
       $('view-join').classList.remove('hidden');
       showJoinError('방에서 나가졌어요.');
+      refreshRoomInfo();
     });
   }
 
   function doJoin(nickname, token, silent) {
     if (joinBusy) return;
     joinBusy = true;
-    socket.emit('player:join', { room: ROOM, token: token || undefined, nickname }, (res) => {
+    const teamId = selectedTeamId && joinTeams.some((t) => t.id === selectedTeamId) ? selectedTeamId : undefined;
+    socket.emit('player:join', { room: ROOM, token: token || undefined, nickname, teamId }, (res) => {
       joinBusy = false;
       if (!res) {
         if (!silent) showJoinError('연결이 불안정해요. 다시 시도해 주세요');
         return;
       }
       if (!res.ok) {
-        if (silent) { clearStoredSession(); me = null; }
+        if (silent && res.error !== 'team_required') { clearStoredSession(); me = null; }
+        if (res.error === 'team_required') refreshRoomInfo();
         showJoinError(res.message || '입장할 수 없어요');
         return;
       }
@@ -123,6 +142,22 @@
     if (saved.nick) nickInput.value = saved.nick;
     updateNickCount();
 
+    // 팀전 정보: 서버가 내려 준 초기값 → /api/config 폴링으로 실시간 반영
+    selectedTeamId = loadTeamSelection();
+    applyRoomInfo({ teamMode: BOOT.teamMode, teams: BOOT.teams });
+    const grid = $('joinTeamGrid');
+    if (grid) {
+      grid.addEventListener('click', (e) => {
+        const b = e.target.closest('.team-pick');
+        if (!b) return;
+        selectJoinTeam(b.dataset.team);
+      });
+    }
+    roomPollTimer = setInterval(() => {
+      if (me && !$('view-main').classList.contains('hidden')) return;   // 이미 입장함 → state로 받음
+      refreshRoomInfo();
+    }, 2500);
+
     nickInput.addEventListener('input', updateNickCount);
     $('joinForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -130,14 +165,24 @@
       const nick = nickInput.value.trim().replace(/\s+/g, ' ');
       if (!nick) { showJoinError('닉네임을 입력해 주세요!'); nickInput.focus(); return; }
       if (nick.length > 10) { showJoinError('닉네임은 최대 10자까지 가능해요'); return; }
+      if (joinTeamMode && joinTeams.length && !selectedTeamId) {
+        showJoinError('👥 내 팀을 먼저 골라 주세요!');
+        const box = $('joinTeamBox');
+        if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
       showJoinError('');
       $('joinBtn').disabled = true;
       $('joinBtn').textContent = '들어가는 중...';
-      socket.emit('player:join', { room: ROOM, token: saved.token || undefined, nickname: nick }, (res) => {
+      socket.emit('player:join', { room: ROOM, token: saved.token || undefined, nickname: nick, teamId: selectedTeamId || undefined }, (res) => {
         $('joinBtn').disabled = false;
         $('joinBtn').textContent = '입장하기 🚀';
         if (!res) { showJoinError('연결이 불안정해요. 다시 시도해 주세요'); return; }
-        if (!res.ok) { showJoinError(res.message || '입장할 수 없어요'); return; }
+        if (!res.ok) {
+          if (res.error === 'team_required') refreshRoomInfo();
+          showJoinError(res.message || '입장할 수 없어요');
+          return;
+        }
         if (saved.token && res.token !== saved.token) clearStoredSession();  // 새 토큰으로 교체
         me = { token: res.token, nickname: res.nickname };
         saveSession();
@@ -156,6 +201,65 @@
     }
   }
 
+  /* --------------------------------------------------------- team (join) */
+  function applyRoomInfo(info) {
+    if (!info) return;
+    joinTeamMode = !!info.teamMode;
+    joinTeams = Array.isArray(info.teams) ? info.teams : [];
+    if (joinTeamMode && joinTeams.length && selectedTeamId && !joinTeams.some((t) => t.id === selectedTeamId)) {
+      selectedTeamId = '';
+      saveTeamSelection('');
+    }
+    renderJoinTeams();
+  }
+
+  function refreshRoomInfo() {
+    if (BOOT.roomExists === false && !me) return;
+    fetch(`/api/config?room=${encodeURIComponent(ROOM)}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && d.ok) applyRoomInfo(d); })
+      .catch(() => { /* 오프라인 등 – 다음 폴링에서 재시도 */ });
+  }
+
+  function selectJoinTeam(id) {
+    if (!id) return;
+    selectedTeamId = id;
+    saveTeamSelection(id);
+    showJoinError('');
+    renderJoinTeams();
+    if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) { /* ignore */ } }
+  }
+
+  function teamButtonsHtml(teams, currentId) {
+    return teams.map((t) => {
+      const sel = t.id === currentId;
+      return `<button type="button" class="team-pick ${sel ? 'selected' : ''}" data-team="${esc(t.id)}"
+        style="--tc:${esc(t.color)};--ttc:${esc(t.textColor)}" aria-pressed="${sel ? 'true' : 'false'}">
+        <span class="tp-dot"></span>
+        <span class="tp-name">${esc(t.name)}</span>
+        <span class="tp-check">✓</span>
+      </button>`;
+    }).join('');
+  }
+
+  function renderJoinTeams() {
+    const box = $('joinTeamBox');
+    if (!box) return;
+    const show = joinTeamMode;
+    box.classList.toggle('hidden', !show);
+    if (!show) return;
+    const grid = $('joinTeamGrid');
+    if (grid) grid.innerHTML = teamButtonsHtml(joinTeams, selectedTeamId);
+    const hint = $('joinTeamHint');
+    if (hint) {
+      if (!joinTeams.length) hint.textContent = 'MC가 팀을 준비 중이에요. 잠시 후 다시 나타나요!';
+      else if (selectedTeamId) {
+        const t = joinTeams.find((x) => x.id === selectedTeamId);
+        hint.textContent = t ? `선택한 팀: ${t.name}` : '';
+      } else hint.textContent = '팀을 고르면 입장 버튼이 활성화돼요!';
+    }
+  }
+
   function updateNickCount() {
     const v = $('nickInput').value;
     $('nickCount').textContent = v.length;
@@ -166,13 +270,82 @@
     if (!st) return;
     state = st;
     clockOffset = (st.serverNow || Date.now()) - Date.now();
+    if (st.teamMode && st.you && st.you.teamId) {
+      selectedTeamId = st.you.teamId;
+      saveTeamSelection(selectedTeamId);
+    }
     renderMain();
   }
 
   function renderMain() {
     renderMeBar();
+    renderTeamBar();
     renderPlayStage();
     renderDanmakuBar();
+  }
+
+  /* ------------------------------------------------------ team (in game) */
+  function renderTeamBar() {
+    const bar = $('teamBar');
+    if (!bar) return;
+    const on = !!state.teamMode;
+    bar.classList.toggle('hidden', !on);
+    if (!on) { if (teamSheetOpen) closeTeamSheet(); return; }
+    const y = state.you || {};
+    const badge = $('myTeamBadge');
+    const info = $('myTeamInfo');
+    if (y.teamId && y.teamName) {
+      badge.textContent = y.teamName;
+      badge.style.background = y.teamColor || '#7c5cff';
+      badge.style.color = y.teamTextColor || '#fff';
+      badge.classList.remove('none');
+      info.innerHTML = `팀 총점 <b>${y.teamTotal ?? 0}</b>점 · <b>${y.teamRank ?? '-'}</b>등 <small>(${y.teamCount ?? 0}명)</small>`;
+    } else {
+      badge.textContent = '팀 선택';
+      badge.style.background = 'rgba(255, 209, 102, .25)';
+      badge.style.color = '#ffe6a8';
+      badge.classList.add('none');
+      info.innerHTML = '<span class="team-join-prompt">👆 눌러서 내 팀을 골라 주세요!</span>';
+    }
+    if (teamSheetOpen) renderTeamSheet();
+  }
+
+  function renderTeamSheet() {
+    const grid = $('teamSheetGrid');
+    const teams = (state && state.teams) || [];
+    const cur = (state && state.you && state.you.teamId) || '';
+    if (grid) {
+      grid.innerHTML = teamTeamsEmpty(teams) ? '<div class="ts-empty">지금은 고를 수 있는 팀이 없어요.<br>MC가 팀을 만들면 여기에 바로 나타나요!</div>' : teamButtonsHtml(teams, cur);
+    }
+  }
+  function teamTeamsEmpty(teams) { return !teams || !teams.length; }
+
+  function openTeamSheet() {
+    if (!state || !state.teamMode) return;
+    teamSheetOpen = true;
+    renderTeamSheet();
+    $('teamSheet').classList.remove('hidden');
+  }
+  function closeTeamSheet() {
+    teamSheetOpen = false;
+    const s = $('teamSheet');
+    if (s) s.classList.add('hidden');
+  }
+  function chooseTeam(id) {
+    if (!id) return;
+    socket.emit('player:set_team', { teamId: id }, (res) => {
+      if (res && res.ok) {
+        selectedTeamId = res.teamId || id;
+        saveTeamSelection(selectedTeamId);
+        toast(`'${res.teamName || ''}' 팀으로 변경! 👥`);
+        if (navigator.vibrate) { try { navigator.vibrate(15); } catch (e) { /* ignore */ } }
+        closeTeamSheet();
+      } else if (res) {
+        toast(res.message || '팀을 바꿀 수 없어요');
+      } else {
+        toast('전송 실패! 다시 시도해 주세요');
+      }
+    });
   }
 
   function renderMeBar() {
@@ -771,6 +944,17 @@
       if (e.key === 'Enter') { e.preventDefault(); sendDanmaku(); }
     });
     $('dmSend').addEventListener('click', sendDanmaku);
+
+    // 팀전: 상단 팀 배지/버튼을 누르면 내 팀 선택 시트가 열림
+    $('teamPickBtn').addEventListener('click', openTeamSheet);
+    $('teamSheetClose').addEventListener('click', closeTeamSheet);
+    $('teamSheet').addEventListener('click', (e) => { if (e.target === $('teamSheet')) closeTeamSheet(); });
+    $('teamSheetGrid').addEventListener('click', (e) => {
+      const b = e.target.closest('.team-pick');
+      if (b) chooseTeam(b.dataset.team);
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && teamSheetOpen) closeTeamSheet(); });
+
     setInterval(() => { updateCooldownUI(); tickPlayTimers(); }, 100);
 
     // 저장된 세션이 있으면 연결되자마자 조용히 재입장

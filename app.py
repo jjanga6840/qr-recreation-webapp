@@ -79,12 +79,15 @@ def index():
 @app.route("/play")
 def play_page():
     code = _clean_room(request.args.get("room"))
-    room_exists = manager.get(code) is not None or code == DEFAULT_ROOM
+    room = manager.get(code)
+    room_exists = room is not None or code == DEFAULT_ROOM
     boot = {
         "room": code,
         "defaultRoom": DEFAULT_ROOM,
         "roomExists": room_exists,
         "joinUrl": url_utils.resolve_join_url(request, code),
+        "teamMode": bool(room.team_mode) if room else False,
+        "teams": room.public_teams() if room else [],
     }
     return render_template("play.html", boot=boot)
 
@@ -115,6 +118,8 @@ def api_config():
         "defaultRoom": DEFAULT_ROOM,
         "joinUrl": url_utils.resolve_join_url(request, code),
         "hostPinRequired": bool(os.environ.get("HOST_PIN", "").strip()),
+        "teamMode": bool(room.team_mode) if room else False,
+        "teams": room.public_teams() if room else [],
     })
 
 
@@ -193,14 +198,29 @@ def on_player_join(data):
                 "message": "방을 찾을 수 없어요. QR 코드를 다시 찍어 주세요!"}
 
     token = str(data.get("token") or "").strip()
+    team_id = str(data.get("teamId") or "").strip()
     _detach_sid(request.sid)  # 같은 소켓으로 다시 들어오는 경우 정리
     with room.lock:
         p = room.participants.get(token) if token else None
         rejoined = p is not None
         if p is None:
-            p, err = room.add_player(data.get("nickname") or "")
+            # 팀전 ON + 팀이 있으면 "관객이 직접 팀을 고르는" 입장이 필수
+            if room.team_mode and room.teams:
+                team = room.find_team(team_id)
+                if team is None:
+                    return {"ok": False, "error": "team_required", "message": "내 팀을 먼저 골라 주세요!"}
+            p, err = room.add_player(data.get("nickname") or "", team_id=team_id)
             if p is None:
                 return {"ok": False, "error": "join_failed", "message": err}
+        elif room.team_mode:
+            # 기존 참가자: 팀이 바뀌었거나 새로 고른 경우 반영, 팀이 없으면 선택 요구
+            if team_id:
+                team = room.find_team(team_id)
+                if team is None:
+                    return {"ok": False, "error": "team_not_found", "message": "없는 팀이에요"}
+                p.team_id = team["id"]
+            elif room.teams and not p.team_id:
+                return {"ok": False, "error": "team_required", "message": "내 팀을 먼저 골라 주세요!"}
         room.attach_player(p, request.sid)
         with _sid_lock:
             sid_ctx[request.sid] = {"role": "player", "room": room.code, "token": p.token}
@@ -241,6 +261,22 @@ def on_player_input(data):
         if p is None:
             return {"ok": False, "error": "not_joined", "message": "다시 입장해 주세요"}
         return room.player_input(p, data or {}, _now())
+
+
+@socketio.on("player:set_team")
+def on_player_set_team(data):
+    """관객이 자기 팀을 직접 고르거나 바꾼다."""
+    ctx = sid_ctx.get(request.sid)
+    if not ctx or ctx.get("role") != "player":
+        return {"ok": False, "error": "not_joined", "message": "먼저 입장해 주세요"}
+    room = manager.get(ctx["room"])
+    if room is None:
+        return {"ok": False, "error": "room_not_found"}
+    with room.lock:
+        p = room.participants.get(ctx["token"])
+        if p is None:
+            return {"ok": False, "error": "not_joined", "message": "다시 입장해 주세요"}
+        return room.set_player_team(p, (data or {}).get("teamId"), _now())
 
 
 @socketio.on("player:danmaku")

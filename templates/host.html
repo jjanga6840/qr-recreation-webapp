@@ -22,6 +22,8 @@
       <span class="stat clock" id="clock">--:--</span>
     </div>
     <div class="top-actions">
+      <button class="btn ghost" id="btnTeamMode" type="button">👥 개인전</button>
+      <button class="btn ghost" id="btnQrBig" type="button">🔍 QR 크게 보기</button>
       <button class="btn ghost" id="btnDanmakuToggle" type="button">💬 탄막 ON</button>
       <button class="btn ghost" id="btnDanmakuClear" type="button">🧹 탄막 지우기</button>
       <button class="btn ghost" id="btnFullscreen" type="button">⛶ 전체화면</button>
@@ -33,8 +35,26 @@
 
     <aside class="sidebar">
       <section class="panel lb-panel">
-        <h2 class="panel-title">🏆 실시간 순위</h2>
+        <div class="lb-head">
+          <h2 class="panel-title">🏆 실시간 순위</h2>
+          <div id="lbTabs" class="lb-tabs hidden">
+            <button class="lb-tab active" data-tab="team" type="button">👥 팀 순위</button>
+            <button class="lb-tab" data-tab="person" type="button">👤 개인 순위</button>
+          </div>
+        </div>
+        <div id="teamLeaderboard" class="team-lb hidden"></div>
         <ol id="leaderboard" class="lb-list"></ol>
+      </section>
+
+      <section class="panel team-panel hidden" id="teamPanel">
+        <div class="ctrl-head">
+          <h2 class="panel-title">👥 팀 관리 <small id="teamCountHint">2 / 6</small></h2>
+        </div>
+        <div id="teamChips" class="team-chips"></div>
+        <div class="team-add-row">
+          <input id="teamAddInput" class="team-input" type="text" maxlength="12" placeholder="새 팀 이름 (예: 1조 호랑이)" autocomplete="off">
+          <button id="teamAddBtn" class="btn tiny primary" type="button">+ 추가</button>
+        </div>
       </section>
 
       <section class="panel game-panel">
@@ -58,11 +78,12 @@
   </main>
 
   <footer class="footer">
-    <div class="mini-qr">
+    <div class="mini-qr" id="footerQrBox" role="button" tabindex="0" title="눌러서 QR 크게 보기">
       <div class="mini-qr-img"><img id="footerQr" alt="참가 QR 코드"></div>
       <div class="mini-qr-text">
         <span class="mini-label">📱 참가 QR</span>
         <b id="footerCode">----</b>
+        <span class="mini-hint">🔍 눌러서 크게 보기</span>
       </div>
     </div>
     <div class="names-strip">
@@ -73,6 +94,23 @@
 
   <div id="danmaku-layer" class="danmaku-layer" aria-hidden="true"></div>
   <div id="toast" class="toast"></div>
+
+  <!-- 🔍 초대형 QR 모달 (게임 중에도 언제든 열고 ESC/닫기로 닫음) -->
+  <div id="qrModal" class="modal qr-modal hidden" role="dialog" aria-modal="true" aria-label="참가 QR 크게 보기">
+    <div class="qr-modal-card">
+      <button id="qrModalClose" class="qr-modal-close" type="button" title="닫기 (ESC)">✕ 닫기</button>
+      <div class="qr-modal-main">
+        <div class="qr-modal-qr"><img id="qrModalImg" alt="참가 QR 코드 크게 보기"></div>
+        <div class="qr-modal-side">
+          <div class="qr-modal-kicker">📱 카메라로 스캔하고 바로 참여!</div>
+          <div class="qr-modal-title">QR 찍고<br>같이 놀자!</div>
+          <div class="qr-modal-code">방 코드 <b id="qrModalCode">----</b></div>
+          <div class="qr-modal-steps">설치 X · 로그인 X · 닉네임만 입력</div>
+        </div>
+      </div>
+      <div class="qr-modal-url" id="qrModalUrl"></div>
+    </div>
+  </div>
 
   <div id="pinModal" class="modal hidden">
     <div class="modal-card">

@@ -24,6 +24,26 @@ DANMAKU_COLORS = [
     "#60a5fa", "#bef264", "#fb923c", "#22d3ee", "#ffffff",
 ]
 
+# --- 팀전 ------------------------------------------------------------------
+TEAM_MAX = 6                    # 방 최대 팀 수
+TEAM_NAME_MAX_LEN = 12         # 팀 이름 최대 글자 수
+DEFAULT_TEAMS = [("청팀", "#3b82f6"), ("백팀", "#f1f5f9")]
+TEAM_PALETTE = ["#3b82f6", "#f1f5f9", "#ef4444", "#22c55e", "#f59e0b", "#a855f7", "#ec4899", "#14b8a6"]
+TEAM_MEMBER_PREVIEW = 12       # 무대 순위표에 보여 줄 팀원 이름 최대 수
+
+
+def contrast_text(color: str) -> str:
+    """팀 색상 위에 올릴 글자색(밝은 색이면 어두운 글자, 아니면 흰 글자)."""
+    h = str(color or "").lstrip("#")
+    if len(h) != 6:
+        return "#ffffff"
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except ValueError:
+        return "#ffffff"
+    lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+    return "#0b1024" if lum > 0.62 else "#ffffff"
+
 
 @dataclass
 class Participant:
@@ -36,6 +56,7 @@ class Participant:
     sids: set = field(default_factory=set)
     last_danmaku_at: float = 0.0
     last_gain: dict | None = None
+    team_id: str | None = None
 
     @property
     def online(self) -> bool:
@@ -55,6 +76,11 @@ class Room:
 
         self.game = None
         self.game_id: str | None = None
+
+        # 팀전 (team_mode=False 인 개인전에서는 완전히 잠겨 기존 동작 그대로)
+        self.team_mode: bool = False
+        self.teams: list[dict] = []      # [{"id": "t1", "name": "청팀", "color": "#3b82f6", ...}] 생성 순서
+        self._team_seq: int = 0
 
         # 탄막
         self.danmaku_enabled: bool = True
@@ -79,8 +105,129 @@ class Room:
             self._host_pending = True
             self._player_pending = True
 
+    # ------------------------------------------------------------------ teams
+    def find_team(self, team_id: str | None) -> dict | None:
+        tid = str(team_id or "")
+        for t in self.teams:
+            if t["id"] == tid:
+                return t
+        return None
+
+    @staticmethod
+    def public_team(t: dict) -> dict:
+        return {"id": t["id"], "name": t["name"], "color": t["color"], "textColor": t["textColor"]}
+
+    def public_teams(self) -> list[dict]:
+        """관객 입장 화면 등에 내려 줄 팀 목록 (팀전 ON일 때만)."""
+        if not self.team_mode:
+            return []
+        return [self.public_team(t) for t in self.teams]
+
+    def _clean_team_name(self, raw) -> tuple[str | None, str | None]:
+        name = profanity.clean_text(str(raw or ""))
+        name = "".join(ch for ch in name if ch.isprintable())
+        name = " ".join(name.split()).strip()
+        if not name:
+            return None, "팀 이름을 입력해 주세요"
+        if len(name) > TEAM_NAME_MAX_LEN:
+            return None, f"팀 이름은 최대 {TEAM_NAME_MAX_LEN}자까지 입력할 수 있어요"
+        if profanity.contains_profanity(name):
+            return None, "🚫 사용할 수 없는 팀 이름이에요"
+        return name, None
+
+    def _team_name_taken(self, name: str, exclude_id: str | None = None) -> bool:
+        low = name.lower()
+        return any(t["name"].lower() == low and t["id"] != exclude_id for t in self.teams)
+
+    def _next_team_color(self) -> str:
+        used = {str(t.get("color", "")).lower() for t in self.teams}
+        for c in TEAM_PALETTE:
+            if c.lower() not in used:
+                return c
+        return TEAM_PALETTE[len(self.teams) % len(TEAM_PALETTE)]
+
+    def _make_team(self, name: str, color: str | None = None) -> dict:
+        self._team_seq += 1
+        color = color or self._next_team_color()
+        return {
+            "id": f"t{self._team_seq}",
+            "name": name,
+            "color": color,
+            "textColor": contrast_text(color),
+        }
+
+    def team_ranked(self) -> list[dict]:
+        """팀 순위 — 팀 총점(= 소속 참가자 점수 합) 내림차순. 동점이면 같은 등수, 표시 순서는 팀 생성 순."""
+        rows = []
+        for idx, t in enumerate(self.teams):
+            members = sorted(
+                [p for p in self.participants.values() if p.team_id == t["id"]],
+                key=lambda p: (-p.score, p.order),
+            )
+            rows.append({
+                **self.public_team(t),
+                "total": sum(p.score for p in members),
+                "count": len(members),
+                "online": sum(1 for p in members if p.online),
+                "members": [{"nickname": p.nickname, "score": p.score} for p in members[:TEAM_MEMBER_PREVIEW]],
+                "_order": idx,
+            })
+        rows.sort(key=lambda r: (-r["total"], r["_order"]))
+        out: list[dict] = []
+        last_total = None
+        last_rank = 0
+        for i, r in enumerate(rows, 1):
+            rank = last_rank if (last_total is not None and r["total"] == last_total) else i
+            r["rank"] = rank
+            out.append(r)
+            last_total = r["total"]
+            last_rank = rank
+        for r in out:
+            r.pop("_order", None)
+        return out
+
+    def team_board(self) -> tuple[list[dict], list[dict]]:
+        """(생성 순서 팀 목록 + 총점/등수, 총점 내림차순 팀 순위표)."""
+        ranked = self.team_ranked()
+        by_id = {r["id"]: r for r in ranked}
+        teams_in_order = [dict(by_id[t["id"]]) for t in self.teams if t["id"] in by_id]
+        return teams_in_order, ranked
+
+    def _team_fields_for(self, p: Participant, ranked: list[dict]) -> dict:
+        if not self.team_mode or not p.team_id:
+            return {"teamId": None, "teamName": None, "teamColor": None, "teamTextColor": None,
+                    "teamTotal": None, "teamRank": None, "teamCount": None}
+        row = next((r for r in ranked if r["id"] == p.team_id), None)
+        if row is None:
+            return {"teamId": None, "teamName": None, "teamColor": None, "teamTextColor": None,
+                    "teamTotal": None, "teamRank": None, "teamCount": None}
+        return {
+            "teamId": row["id"],
+            "teamName": row["name"],
+            "teamColor": row["color"],
+            "teamTextColor": row["textColor"],
+            "teamTotal": row["total"],
+            "teamRank": row["rank"],
+            "teamCount": row["count"],
+        }
+
+    def set_player_team(self, p: Participant, team_id, now: float) -> dict:
+        """관객이 자기 팀을 직접 고르거나 바꾼다 (팀전 ON일 때만)."""
+        if not self.team_mode:
+            return {"ok": False, "error": "team_mode_off", "message": "지금은 개인전이에요"}
+        t = self.find_team(team_id)
+        if t is None:
+            return {"ok": False, "error": "team_not_found", "message": "없는 팀이에요"}
+        changed = p.team_id != t["id"]
+        p.team_id = t["id"]
+        self.dirty = True
+        snapshot = self.player_payload(p, now)
+        for sid in list(p.sids):
+            self.emit_fn("state", snapshot, sid)
+        return {"ok": True, "changed": changed, "teamId": t["id"], "teamName": t["name"]}
+
     # --------------------------------------------------------------- players
-    def add_player(self, nickname: str):
+    def add_player(self, nickname: str, team_id: str | None = None):
         """새 참가자 등록. 반환: (participant, error_message)."""
         nick = profanity.clean_text(nickname)
         nick = "".join(ch for ch in nick if ch.isprintable()).strip()
@@ -99,8 +246,11 @@ class Room:
 
         now = time.time()
         self._order += 1
+        tid = str(team_id or "") or None
+        if tid is not None and (not self.team_mode or self.find_team(tid) is None):
+            tid = None
         p = Participant(token=secrets.token_urlsafe(12), nickname=nick, order=self._order,
-                        joined_at=now, last_seen=now)
+                        joined_at=now, last_seen=now, team_id=tid)
         self.participants[p.token] = p
         self.dirty = True
         return p, None
@@ -169,15 +319,21 @@ class Room:
         p.last_danmaku_at = now
         self.danmaku_seq += 1
         color = DANMAKU_COLORS[(sum(ord(c) for c in p.token) + self.danmaku_seq) % len(DANMAKU_COLORS)]
+        team = None
+        if self.team_mode and p.team_id:
+            t = self.find_team(p.team_id)
+            if t is not None:
+                team = self.public_team(t)
         msg = {
             "id": self.danmaku_seq,
             "text": text,
             "nickname": p.nickname,
             "color": color,
             "ts": int(now * 1000),
+            "team": team,
         }
         self.danmaku_queue.append(msg)
-        return {"ok": True, "message": "전송! 무대를 확인하세요 📣", "color": color}
+        return {"ok": True, "message": "전송! 무대를 확인하세요 📣", "color": color, "team": team}
 
     # ------------------------------------------------------------- game flow
     def player_input(self, p: Participant, data: dict, now: float) -> dict:
@@ -215,6 +371,62 @@ class Room:
                     p.last_gain = None
                 self.dirty = True
                 return {"ok": True}
+
+            # ---- 팀전 ----
+            if action == "team_toggle":
+                enabled = bool(payload.get("enabled", not self.team_mode))
+                self.team_mode = enabled
+                if enabled and not self.teams:
+                    for name, color in DEFAULT_TEAMS:
+                        self.teams.append(self._make_team(name, color))
+                self.dirty = True
+                return {"ok": True, "enabled": self.team_mode, "teamCount": len(self.teams)}
+
+            if action == "team_add":
+                if not self.team_mode:
+                    return {"ok": False, "message": "팀전을 먼저 켜 주세요"}
+                if len(self.teams) >= TEAM_MAX:
+                    return {"ok": False, "message": f"팀은 최대 {TEAM_MAX}팀까지 만들 수 있어요"}
+                name, err = self._clean_team_name(payload.get("name"))
+                if name is None:
+                    return {"ok": False, "message": err}
+                if self._team_name_taken(name):
+                    return {"ok": False, "message": "이미 같은 이름의 팀이 있어요"}
+                t = self._make_team(name)
+                self.teams.append(t)
+                self.dirty = True
+                return {"ok": True, "team": dict(t)}
+
+            if action == "team_rename":
+                if not self.team_mode:
+                    return {"ok": False, "message": "팀전을 먼저 켜 주세요"}
+                t = self.find_team(payload.get("id"))
+                if t is None:
+                    return {"ok": False, "message": "없는 팀이에요"}
+                name, err = self._clean_team_name(payload.get("name"))
+                if name is None:
+                    return {"ok": False, "message": err}
+                if self._team_name_taken(name, exclude_id=t["id"]):
+                    return {"ok": False, "message": "이미 같은 이름의 팀이 있어요"}
+                t["name"] = name
+                self.dirty = True
+                return {"ok": True, "team": dict(t)}
+
+            if action == "team_remove":
+                if not self.team_mode:
+                    return {"ok": False, "message": "팀전을 먼저 켜 주세요"}
+                t = self.find_team(payload.get("id"))
+                if t is None:
+                    return {"ok": False, "message": "없는 팀이에요"}
+                if len(self.teams) <= 1:
+                    return {"ok": False, "message": "팀은 최소 1팀 이상 있어야 해요"}
+                tid = t["id"]
+                self.teams = [x for x in self.teams if x["id"] != tid]
+                for p in self.participants.values():
+                    if p.team_id == tid:
+                        p.team_id = None
+                self.dirty = True
+                return {"ok": True, "removed": tid}
 
             if action == "danmaku_toggle":
                 self.danmaku_enabled = bool(payload.get("enabled", not self.danmaku_enabled))
@@ -307,6 +519,13 @@ class Room:
         rank_map = {p.token: r for r, p in ranked}
         top = [{"rank": r, "nickname": p.nickname, "score": p.score} for r, p in ranked[:10]]
         online = sum(1 for p in participants if p.online)
+        team_rows = self.team_ranked() if self.team_mode else []
+        team_public = [self.public_team(t) for t in self.teams] if self.team_mode else []
+        team_lb = [
+            {"rank": t["rank"], "id": t["id"], "name": t["name"], "color": t["color"],
+             "textColor": t["textColor"], "total": t["total"], "count": t["count"], "online": t["online"]}
+            for t in team_rows
+        ]
 
         game_common = None
         if self.game is not None:
@@ -344,6 +563,7 @@ class Room:
                     "score": p.score,
                     "rank": rank_map.get(p.token),
                     "lastGain": p.last_gain,
+                    **self._team_fields_for(p, team_rows),
                 },
                 "top": top,
                 "totalPlayers": len(participants),
@@ -351,6 +571,9 @@ class Room:
                 "danmakuEnabled": self.danmaku_enabled,
                 "danmakuCooldown": DANMAKU_COOLDOWN,
                 "danmakuCooldownRemaining": round(max(0.0, DANMAKU_COOLDOWN - (now - p.last_danmaku_at)), 2),
+                "teamMode": self.team_mode,
+                "teams": team_public,
+                "teamLeaderboard": team_lb,
                 "game": game_payload,
             }
             for sid in list(p.sids):
@@ -366,8 +589,16 @@ class Room:
                 "score": p.score,
                 "online": p.online,
                 "token": p.token,
+                "teamId": (p.team_id if self.team_mode else None),
             }
             for r, p in ranked[:20]
+        ]
+        teams_in_order, team_ranked = self.team_board()
+        team_lb = [
+            {"rank": t["rank"], "id": t["id"], "name": t["name"], "color": t["color"],
+             "textColor": t["textColor"], "total": t["total"], "count": t["count"],
+             "online": t["online"], "members": t["members"]}
+            for t in team_ranked
         ]
         online_ps = self.online_players()
         game_payload = None
@@ -397,6 +628,10 @@ class Room:
             "onlineNames": [p.nickname for p in online_ps][:60],
             "danmakuEnabled": self.danmaku_enabled,
             "danmakuCooldown": DANMAKU_COOLDOWN,
+            "teamMode": self.team_mode,
+            "teams": teams_in_order,
+            "teamLeaderboard": team_lb,
+            "maxTeams": TEAM_MAX,
             "game": game_payload,
             "gamesMeta": game_registry.list_games(),
             "maxPlayers": MAX_PLAYERS,
@@ -407,6 +642,13 @@ class Room:
         ranked = self.ranked()
         rank_map = {x.token: r for r, x in ranked}
         top = [{"rank": r, "nickname": x.nickname, "score": x.score} for r, x in ranked[:10]]
+        team_rows = self.team_ranked() if self.team_mode else []
+        team_public = [self.public_team(t) for t in self.teams] if self.team_mode else []
+        team_lb = [
+            {"rank": t["rank"], "id": t["id"], "name": t["name"], "color": t["color"],
+             "textColor": t["textColor"], "total": t["total"], "count": t["count"], "online": t["online"]}
+            for t in team_rows
+        ]
         game_payload = None
         if self.game is not None:
             game_payload = {
@@ -428,6 +670,7 @@ class Room:
                 "score": p.score,
                 "rank": rank_map.get(p.token),
                 "lastGain": p.last_gain,
+                **self._team_fields_for(p, team_rows),
             },
             "top": top,
             "totalPlayers": len(self.participants),
@@ -435,6 +678,9 @@ class Room:
             "danmakuEnabled": self.danmaku_enabled,
             "danmakuCooldown": DANMAKU_COOLDOWN,
             "danmakuCooldownRemaining": round(max(0.0, DANMAKU_COOLDOWN - (now - p.last_danmaku_at)), 2),
+            "teamMode": self.team_mode,
+            "teams": team_public,
+            "teamLeaderboard": team_lb,
             "game": game_payload,
         }
 

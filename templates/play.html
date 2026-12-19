@@ -25,6 +25,13 @@
       <span id="joinRoomState" class="join-room-state"></span>
     </div>
 
+    <!-- 팀전 ON일 때만 보임: 관객이 직접 내 팀 선택 -->
+    <div id="joinTeamBox" class="join-team-box hidden">
+      <div class="join-team-label">👥 내 팀을 골라 주세요</div>
+      <div id="joinTeamGrid" class="join-team-grid"></div>
+      <div id="joinTeamHint" class="join-team-hint"></div>
+    </div>
+
     <form id="joinForm" class="join-form" autocomplete="off">
       <label class="sr-only" for="nickInput">닉네임</label>
       <input id="nickInput" class="nick-input" type="text" maxlength="10" placeholder="닉네임 (최대 10자)"
@@ -45,6 +52,15 @@
         <div class="me-rank"><span>내 등수</span><div class="me-rank-line"><b id="meRank">-</b><small>위</small></div><small class="me-total"><span id="meTotal">0</span>명 중</small></div>
       </div>
     </header>
+
+    <!-- 팀전 ON일 때만 보임: 내 팀 배지 + 내 팀 총점/등수 + 팀 변경 버튼 -->
+    <div id="teamBar" class="team-bar hidden">
+      <button id="teamPickBtn" class="team-pick-btn" type="button">
+        <span id="myTeamBadge" class="team-badge">팀</span>
+        <span id="myTeamInfo" class="team-info"></span>
+        <span class="team-change">변경 ▾</span>
+      </button>
+    </div>
 
     <main id="playStage" class="play-stage"></main>
 
@@ -69,6 +85,18 @@
   </section>
 
   <div id="reconnectBar" class="reconnect-bar hidden">📡 연결이 끊겼어요. 다시 연결하는 중...</div>
+
+  <!-- 내 팀 선택/변경 시트 (팀전 ON일 때 상단 팀 배지 또는 버튼을 누르면 열림) -->
+  <div id="teamSheet" class="team-sheet hidden" role="dialog" aria-modal="true" aria-label="내 팀 선택">
+    <div class="team-sheet-card">
+      <div class="ts-head">
+        <h3>👥 내 팀 선택</h3>
+        <button id="teamSheetClose" class="ts-close" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div id="teamSheetGrid" class="join-team-grid"></div>
+      <div class="ts-hint">MC가 팀을 추가하거나 이름을 바꿀 때도 여기서 바로 바꿀 수 있어요.</div>
+    </div>
+  </div>
 </div>
 
 <script src="{{ url_for('static', filename='vendor/socket.io.min.js') }}"></script>
