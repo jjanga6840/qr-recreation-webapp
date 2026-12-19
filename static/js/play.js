@@ -20,6 +20,7 @@
   let playKey = '';
   let lastScore = null;
   let localTaps = 0;
+  let localPumps = 0;
   let joinBusy = false;
   let toastTimer = null;
   let dmCooldownEnd = 0;
@@ -372,6 +373,8 @@
       const meS = g.me || {};
       if (g.id === 'ox_quiz' && g.status === 'question') key += `|a:${meS.answered ? (meS.myAnswer ? 'O' : 'X') : '-'}`;
       if (g.id === 'chosung_quiz' && g.status === 'question') key += `|s:${meS.solved ? '1' : '0'}`;
+      if (g.id === 'blind_timer' && g.status === 'running') key += `|s:${meS.submitted ? '1' : '0'}`;
+      if (g.id === 'color_reflex') key += `|e:${meS.early ? 1 : 0}|a:${meS.answered ? 1 : 0}:${meS.chosen || ''}`;
     }
     if (key !== playKey) {
       const prev = playKey;
@@ -384,6 +387,7 @@
 
   function onKeyChange(prev, key) {
     if (key.includes('|tap_rush|countdown')) localTaps = 0;
+    if (key.includes('|balloon_pop|countdown')) localPumps = 0;
     if (key.includes('|lucky_draw|done')) {
       const g = state.game;
       if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
@@ -401,6 +405,9 @@
       case 'ox_quiz': stage.innerHTML = oxView(g); bindOx(); break;
       case 'chosung_quiz': stage.innerHTML = choView(g); bindCho(); break;
       case 'lucky_draw': stage.innerHTML = luckyView(g); break;
+      case 'balloon_pop': stage.innerHTML = balloonView(g); bindBalloon(g); break;
+      case 'blind_timer': stage.innerHTML = blindView(g); bindBlind(g); break;
+      case 'color_reflex': stage.innerHTML = colorView(g); bindColor(g); break;
       default: stage.innerHTML = genericView(g); bindGeneric(g); break;
     }
   }
@@ -702,6 +709,286 @@
     return waitingSkeleton(g);
   }
 
+  /* ---- 🎈 풍선 터뜨리기 ---- */
+  function balloonView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    if (g.status === 'countdown') {
+      return `<div class="p-stage-view p-center">
+        <div class="p-big-num" id="pbCountNum">3</div>
+        <div class="p-title">곧 시작! 🎈</div>
+        <div class="p-sub">다 같이 펌프질!<br>압력 100%가 되면 <b>팡!</b> 💥</div>
+      </div>`;
+    }
+    if (g.status === 'running') {
+      return `<div class="p-stage-view p-balloon">
+        <div class="pb-head">
+          <span class="pb-title">🎈 풍선 터뜨리기</span>
+          <span class="pb-pct"><b id="pbPct">0</b>%</span>
+        </div>
+        <div class="pb-gauge"><div class="pb-gauge-fill" id="pbGaugeFill"></div></div>
+        <div class="pb-info">
+          <span>내 펌프 <b id="pbMyPumps">0</b>회</span>
+          <span class="pb-total">전체 <b id="pbTotal">0</b>/<span id="pbTarget">30</span></span>
+        </div>
+        <div id="pbTeamLine" class="pb-team-line"></div>
+        <button class="pb-pump-btn" id="pbPumpBtn" type="button">
+          <span class="pb-pump-emoji">💨</span>
+          <span class="pb-pump-label">펌프!</span>
+        </button>
+      </div>`;
+    }
+    if (g.status === 'popped') {
+      const r = meS.result;
+      const popper = meS.popper;
+      const popperLine = popper
+        ? `<div class="pb-popper-me">🎯 내가 터뜨렸다! +${s.popBonus ?? 0}점</div>`
+        : (s.popper ? `<div class="p-sub">터뜨린 주인공: <b>${esc(s.popper.nickname)}</b> 👑</div>` : '');
+      const card = r
+        ? `<div class="prc-main"><b>${r.pumps}</b>회 펌프 · <b>${r.rank}위</b></div>
+          <div class="prc-breakdown">
+            <span>펌프 ${r.pumps}점</span>
+            ${r.bonus ? `<span>기여 보너스 +${r.bonus}점</span>` : ''}
+            ${r.popBonus ? `<span>터뜨린 보너스 +${r.popBonus}점</span>` : ''}
+            <span class="total">합계 +${r.points}점</span>
+          </div>`
+        : '<div class="p-sub">이번 라운드엔 펌프를 못 했어요!</div>';
+      return `<div class="p-stage-view p-center p-balloon-pop">
+        <div class="pb-pop-emoji">💥</div>
+        <div class="pb-pop-title">팡! 🎈</div>
+        ${popperLine}
+        ${card}
+        <div class="p-tip">MC가 다음 풍선을 준비 중이에요...</div>
+      </div>`;
+    }
+    if (g.status === 'result') {
+      return doneCard('🎈', '풍선 터뜨리기 끝!', '최종 등수는 무대 화면에서 확인하세요 🏆');
+    }
+    return waitingSkeleton(g);
+  }
+
+  function bindBalloon(g) {
+    if (g.status !== 'running') return;
+    localPumps = (g.me && g.me.pumps) || 0;
+    const btn = $('pbPumpBtn');
+    if (btn) btn.addEventListener('pointerdown', onPumpPress);
+  }
+
+  function onPumpPress(e) {
+    e.preventDefault();
+    if (!state || !state.game || state.game.status !== 'running') return;
+    localPumps += 1;
+    const c = $('pbMyPumps');
+    if (c) c.textContent = localPumps;
+    const btn = $('pbPumpBtn');
+    if (btn) {
+      btn.classList.add('pressed');
+      clearTimeout(btn._pp);
+      btn._pp = setTimeout(() => btn.classList.remove('pressed'), 55);
+    }
+    if (navigator.vibrate) { try { navigator.vibrate(8); } catch (err) { /* ignore */ } }
+    spawnPlusOne(e);
+    socket.emit('player:input', { type: 'pump' });
+  }
+
+  /* ---- ⏱️ 눈감고 10초 ---- */
+  function blindView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    if (g.status === 'countdown') {
+      return `<div class="p-stage-view p-center">
+        <div class="p-big-num" id="ptbCountNum">3</div>
+        <div class="p-title">곧 시작! ⏱️</div>
+        <div class="p-sub">타이머가 3초만 보이고 사라져요!<br>정확히 <b>10.00초</b>라고 느껴질 때 한 번 탭!</div>
+      </div>`;
+    }
+    if (g.status === 'running') {
+      if (meS.submitted) {
+        const names = (s.submittedNames || []).map((n) => `<span class="bt-wait-chip">✅ ${esc(n)}</span>`).join('');
+        return `<div class="p-stage-view p-center p-blind-submitted">
+          <div class="p-emoji">🤫</div>
+          <div class="p-title">제출 완료!</div>
+          <div class="p-sub">기록은 결과 발표 때 공개돼요!<br>🙋 제출 <b>${s.submittedCount ?? 0}</b>명</div>
+          <div class="bt-wait-names">${names}</div>
+        </div>`;
+      }
+      return `<div class="p-stage-view p-blind">
+        <div class="pbt-head">
+          <span class="pbt-title">⏱️ 눈감고 10초</span>
+          <span class="pbt-count">제출 <b id="pbtCount">${s.submittedCount ?? 0}</b>/<span id="pbtOnline">${s.onlineCount ?? 0}</span></span>
+        </div>
+        <div class="pbt-clock" id="pbtClock">0.00</div>
+        <div class="pbt-note" id="pbtNote">타이머가 3초 뒤 사라져요! 👀</div>
+        <button class="pbt-btn" id="pbtBtn" type="button">
+          <span class="pbt-btn-emoji">✋</span>
+          <span class="pbt-btn-label">지금!</span>
+        </button>
+        <div class="pbt-hint">딱 한 번만 누를 수 있어요!</div>
+      </div>`;
+    }
+    if (g.status === 'result') {
+      const r = meS.result;
+      if (!r) {
+        return `<div class="p-stage-view p-center p-result-card">
+          <div class="p-emoji">⏰</div>
+          <div class="p-title">기록이 없어요!</div>
+          <div class="p-sub">시간 안에 못 눌렀어요<br>다음엔 정확히 10초에 도전!</div>
+        </div>`;
+      }
+      const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+      return `<div class="p-stage-view p-center p-result-card">
+        <div class="p-emoji">${medals[r.rank] || '🏁'}</div>
+        <div class="p-title">내 기록 ${(r.elapsedMs / 1000).toFixed(2)}초</div>
+        <div class="prc-main">오차 <b>${(r.errorMs / 1000).toFixed(2)}초</b> · <b>${r.rank}등</b></div>
+        <div class="prc-breakdown"><span class="total">+${r.points}점 획득!</span></div>
+        <div class="p-tip">정답은 10.00초 · 최종 등수는 무대 화면에서 확인하세요 🏆</div>
+      </div>`;
+    }
+    return waitingSkeleton(g);
+  }
+
+  function bindBlind(g) {
+    const btn = $('pbtBtn');
+    if (!btn || g.status !== 'running') return;
+    btn.addEventListener('click', () => {
+      if (!state || !state.game || state.game.status !== 'running') return;
+      if (btn.dataset.sent) return;
+      btn.dataset.sent = '1';
+      btn.disabled = true;
+      btn.classList.add('sent');
+      if (navigator.vibrate) { try { navigator.vibrate(25); } catch (err) { /* ignore */ } }
+      socket.emit('player:input', { type: 'stop' }, (res) => {
+        if (res && res.ok) {
+          const label = btn.querySelector('.pbt-btn-label');
+          if (label) label.textContent = '제출 완료!';
+        } else if (res && res.message) {
+          toast(res.message);
+          btn.disabled = false; btn.dataset.sent = '';
+        } else {
+          toast('전송 실패! 다시 시도해 주세요');
+          btn.disabled = false; btn.dataset.sent = '';
+        }
+      });
+    });
+  }
+
+  /* ---- 🎨 색깔 눈치 게임 ---- */
+  function colorCardHtml(s) {
+    const colors = s.colors || [];
+    const ink = colors.find((c) => c.key === s.color) || { name: '', hex: '#ffffff' };
+    return `<div class="pcr-card" style="--ink:${esc(ink.hex)}"><div class="pcr-word" style="color:${esc(ink.hex)}">${esc(ink.name)}</div></div>`;
+  }
+
+  function colorButtonsHtml(colors, opts) {
+    return (colors || []).map((c) => {
+      const chosen = opts.chosen === c.key;
+      return `<button type="button" class="cr-btn ${chosen ? 'chosen' : ''}" data-color="${esc(c.key)}"
+        style="--c:${esc(c.hex)};--ct:${esc(c.text)}" ${opts.disabled ? 'disabled' : ''}>
+        <span class="cr-btn-icon">${esc(c.icon)}</span>
+        <span class="cr-btn-name">${esc(c.name)}</span>
+      </button>`;
+    }).join('');
+  }
+
+  function colorView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    const colors = s.colors || [];
+    const head = `<div class="pcr-head"><span class="pcr-title">🎨 색깔 눈치 게임</span><span class="pcr-round">R <b>${s.round ?? 1}</b>/${s.totalRounds ?? 5}</span></div>`;
+    if (g.status === 'waiting') {
+      const locked = !!meS.early;
+      return `<div class="p-stage-view p-color">
+        ${head}
+        <div class="pcr-wait">
+          <div class="pcr-dots">${colors.map((c) => `<i style="background:${esc(c.hex)}"></i>`).join('')}</div>
+          <div class="pcr-wait-text">${locked ? '헛손질! 😵' : '준비... 👀'}</div>
+          <div class="pcr-wait-sub">${locked ? '이번 라운드는 잠겼어요!<br>다음 라운드에 다시 도전!' : '색이 나타나면 같은 색을 누르세요!<br>미리 누르면 헛손질 😵 이번 라운드 잠김!'}</div>
+        </div>
+        <div class="pcr-btns ${locked ? 'locked' : ''}">${colorButtonsHtml(colors, { disabled: locked, chosen: null })}</div>
+      </div>`;
+    }
+    if (g.status === 'signal') {
+      if (meS.early) {
+        return `<div class="p-stage-view p-color">
+          ${head}
+          ${colorCardHtml(s)}
+          <div class="pcr-locked">😵 헛손질! 이번 라운드는 잠겼어요<br><small>다음 색을 기다려요...</small></div>
+          <div class="pcr-btns locked">${colorButtonsHtml(colors, { disabled: true, chosen: null })}</div>
+        </div>`;
+      }
+      if (meS.answered) {
+        const chosenName = (colors.find((c) => c.key === meS.chosen) || {}).name || '';
+        return `<div class="p-stage-view p-color">
+          ${head}
+          ${colorCardHtml(s)}
+          <div class="pcr-done">✅ 선택 완료! <b>${esc(chosenName)}</b><br><small>결과는 곧 공개돼요...</small></div>
+          <div class="pcr-btns locked">${colorButtonsHtml(colors, { disabled: true, chosen: meS.chosen })}</div>
+        </div>`;
+      }
+      return `<div class="p-stage-view p-color">
+        ${head}
+        ${colorCardHtml(s)}
+        <div class="pcr-hint">👉 글자 <b>색</b>과 같은 색 버튼을 누르세요! <small>(뜻 X)</small></div>
+        <div class="pcr-btns">${colorButtonsHtml(colors, { disabled: false, chosen: null })}</div>
+      </div>`;
+    }
+    if (g.status === 'reveal') {
+      const ans = colors.find((c) => c.key === s.color) || {};
+      let verdict;
+      if (meS.early) verdict = { cls: 'no', title: '헛손질! 😵', line: '이번 라운드는 잠겼어요' };
+      else if (meS.correct) verdict = { cls: 'ok', title: `정답! ${meS.rank}등 ⚡`, line: `${meS.ms}ms · +${meS.points}점` };
+      else if (meS.answered) verdict = { cls: 'no', title: '땡! 😅', line: `내 선택: ${esc((colors.find((c) => c.key === meS.chosen) || {}).name || '?')}` };
+      else verdict = { cls: 'no', title: '시간 초과! ⏰', line: '아직 안 눌렀어요' };
+      const fastest = s.fastest ? `<div class="pcr-fastest">⚡ 최속 ${esc(s.fastest.nickname)} · ${s.fastest.ms}ms</div>` : '';
+      return `<div class="p-stage-view p-color pcr-reveal ${verdict.cls}">
+        <div class="pcr-reveal-title">${verdict.title}</div>
+        <div class="pcr-reveal-card">${colorCardHtml(s)}
+          <div class="pcr-answer-line">정답은 <span class="pcr-swatch" style="background:${esc(ans.hex || '#fff')}"></span><b>${esc(ans.name || '')}</b></div>
+        </div>
+        <div class="pcr-reveal-line">${verdict.line}</div>
+        ${fastest}
+        <div class="pcr-reveal-stats">✅ 정답 ${s.correctCount ?? 0}명 · ❌ 오답 ${s.wrongCount ?? 0}명 · 😵 헛손질 ${s.earlyCount ?? 0}명</div>
+      </div>`;
+    }
+    if (g.status === 'result') {
+      const gp = meS.gamePoints ?? 0;
+      const best = meS.bestMs != null ? `${meS.bestMs}ms` : '—';
+      return `<div class="p-stage-view p-center p-result-card">
+        <div class="p-emoji">🎨</div>
+        <div class="p-title">색깔 눈치 게임 끝!</div>
+        <div class="prc-main">이 게임에서 <b>+${gp}</b>점</div>
+        <div class="prc-breakdown"><span>최고 반응 ${best}</span></div>
+        <div class="p-tip">최종 등수는 무대 화면에서 확인하세요 🏆</div>
+      </div>`;
+    }
+    return waitingSkeleton(g);
+  }
+
+  function bindColor(g) {
+    const stage = $('playStage');
+    if (!stage) return;
+    stage.querySelectorAll('.cr-btn:not([disabled])').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        if (!state || !state.game || !['waiting', 'signal'].includes(state.game.status)) return;
+        if (btn.dataset.busy) return;
+        btn.dataset.busy = '1';
+        stage.querySelectorAll('.cr-btn').forEach((b) => { b.disabled = true; });
+        btn.classList.add('chosen');
+        if (navigator.vibrate) { try { navigator.vibrate(10); } catch (err) { /* ignore */ } }
+        socket.emit('player:input', { type: 'tap', color: btn.dataset.color }, (res) => {
+          if (!res) { toast('전송 실패! 다시 시도해 주세요'); return; }
+          if (res.ok && res.early) {
+            toast(res.message || '헛손질! 이번 라운드는 잠겼어요 😵');
+            if (navigator.vibrate) { try { navigator.vibrate([30, 40, 30]); } catch (err) { /* ignore */ } }
+          } else if (res.ok === false && res.message) {
+            toast(res.message);
+          }
+        });
+      });
+    });
+  }
+
   /* ---- Generic plugin game ---- */
   function genericView(g) {
     return `<div class="p-stage-view p-generic">
@@ -795,6 +1082,30 @@
       return;
     }
     if (g.id === 'lucky_draw') return;
+    if (g.id === 'balloon_pop') {
+      if (g.status === 'running') {
+        localPumps = Math.max(localPumps, meS.pumps || 0);
+        setText('pbMyPumps', localPumps);
+        const pct = Math.max(0, Math.min(100, Number(s.pressure) || 0));
+        setText('pbPct', Math.round(pct));
+        setText('pbTotal', s.totalPumps ?? 0);
+        setText('pbTarget', s.target ?? 0);
+        const fill = $('pbGaugeFill');
+        if (fill) fill.style.width = pct + '%';
+        const btn = $('pbPumpBtn');
+        if (btn) btn.classList.toggle('hot', pct >= 80);
+        const tl = $('pbTeamLine');
+        if (tl) {
+          tl.innerHTML = (meS.teamName && meS.teamPumps != null)
+            ? `<span class="pb-team-badge">${esc(meS.teamName)}</span> 우리 팀 기여 <b>${meS.teamPumps}</b>회 💨`
+            : '';
+        }
+      }
+      tickPlayTimers();
+      return;
+    }
+    if (g.id === 'blind_timer') { tickPlayTimers(); return; }
+    if (g.id === 'color_reflex') { tickPlayTimers(); return; }
     updateGenericView(g);
   }
 
@@ -834,6 +1145,32 @@
       const f = $('pcTimerFill'); if (f) {
         f.style.width = Math.max(0, Math.min(100, remain / total * 100)) + '%';
         f.classList.toggle('warn', remain < 5000);
+      }
+    } else if (g.id === 'balloon_pop' && g.status === 'countdown' && s.countdownEndsAt) {
+      const n = Math.max(1, Math.ceil((s.countdownEndsAt - now) / 1000));
+      const el = $('pbCountNum');
+      if (el && el.textContent !== String(n)) el.textContent = n;
+    } else if (g.id === 'blind_timer') {
+      if (g.status === 'countdown' && s.countdownEndsAt) {
+        const n = Math.max(1, Math.ceil((s.countdownEndsAt - now) / 1000));
+        const el = $('ptbCountNum');
+        if (el && el.textContent !== String(n)) el.textContent = n;
+      } else if (g.status === 'running' && s.startedAt) {
+        const clock = $('pbtClock');
+        const note = $('pbtNote');
+        if (clock) {
+          const elapsed = now - s.startedAt;
+          const showMs = (s.showTime || 3) * 1000;
+          if (elapsed < showMs) {
+            clock.textContent = (elapsed / 1000).toFixed(2);
+            if (clock.classList.contains('masked')) clock.classList.remove('masked');
+            if (note) note.textContent = '타이머가 곧 사라져요! 👀';
+          } else if (!clock.classList.contains('masked')) {
+            clock.textContent = '??.??';
+            clock.classList.add('masked');
+            if (note) note.textContent = '머릿속으로 10초를 세세요! 🤫';
+          }
+        }
       }
     }
   }

@@ -279,7 +279,7 @@ def test_players_and_games(port):
     check(res.get("ok") is True, "MC(host) 입장", str(res)[:100])
     hs = host.latest()
     ids = [g["id"] for g in hs.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw"], "게임 4종 자동 등록", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex"], "게임 7종 자동 등록", ids)
 
     section("3) 참가자 입장 · 닉네임 검증")
     p1, p2, p3 = Player(base), Player(base), Player(base)
@@ -938,6 +938,572 @@ def test_team_mode(port):
     host.close()
 
 
+def test_unit_new_games():
+    section("13) 신규 게임 3종 단위 검증 (목표 압력 · 정확도 채점 · 스트룹 함정)")
+    import random
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from engine.room import Room
+    from games.balloon_pop import BalloonPopGame
+    from games.blind_timer import BlindTimerGame
+    from games.color_reflex import ColorReflexGame
+
+    def new_room(names):
+        room = Room("unit", lambda *a, **k: None)
+        players = []
+        for i, n in enumerate(names):
+            p, err = room.add_player(n)
+            assert p is not None, err
+            room.attach_player(p, f"s{i}")
+            players.append(p)
+        return room, players
+
+    # --- 🎈 풍선: 목표 압력 자동 조절 (인당 20회, 최소 30회) ---
+    room1, ps1 = new_room(["혼자"])
+    g1 = BalloonPopGame(room1)
+    room1.game = g1
+    r = g1.start(0)
+    check(r.get("ok") and g1.target == 30, "풍선: 1명이면 최소 목표 30회", g1.target)
+    room2, ps2 = new_room(["a", "b", "c"])
+    g2 = BalloonPopGame(room2)
+    room2.game = g2
+    g2.start(0)
+    check(g2.target == 60, "풍선: 3명이면 인당 20회 → 목표 60회", g2.target)
+    res = g2.handle_input(ps2[0], {"type": "pump"}, 1.0)
+    check(res.get("ok") is False and res.get("error") == "not_running", "풍선: 카운트다운 중 펌프 거부", str(res))
+    g2.tick(3.0)
+    check(g2.status == "running", "풍선: 카운트다운 종료 → running")
+    fast = [g2.handle_input(ps2[0], {"type": "pump"}, 3.1 + i * 0.01) for i in range(18)]
+    ok_cnt = sum(1 for x in fast if x.get("ok"))
+    too_fast = sum(1 for x in fast if x.get("error") == "too_fast")
+    check(ok_cnt == 15 and too_fast == 3, "풍선: 초당 15회까지만 인정(치팅 방지)", f"ok={ok_cnt} too_fast={too_fast}")
+    check(g2.pumps[ps2[0].token] == 15 and ps2[0].score == 15, "풍선: 펌프 1회 = 1점 즉시 지급", (g2.pumps, ps2[0].score))
+    again = g2.handle_input(ps2[0], {"type": "pump"}, 4.2)
+    check(again.get("ok") is True and again.get("pumps") == 16, "풍선: 1초 지난 뒤에는 다시 펌프 가능", str(again))
+    check(g2.get_host_state(4.2)["pressure"] == round(16 / 60 * 100, 1), "풍선: 압력(%) = 총 펌프 / 목표", g2.get_host_state(4.2)["pressure"])
+
+    # --- 🎈 풍선: 터짐 보너스 (TOP3 50·30·20 + 터뜨린 주인공 +30) ---
+    room3, qs = new_room(["민수", "지영", "철수"])
+    g3 = BalloonPopGame(room3)
+    room3.game = g3
+    g3.start(10.0)
+    g3.tick(13.0)
+    t = 13.0
+
+    def pump_many(p, n):
+        nonlocal t
+        for _ in range(n):
+            t += 0.08
+            res = g3.handle_input(p, {"type": "pump"}, t)
+        return res
+
+    pump_many(qs[0], 25)
+    pump_many(qs[1], 20)
+    pump_many(qs[2], 10)
+    last = pump_many(qs[0], 5)      # 60번째 = 민수가 터뜨림
+    check(last.get("ok") is True and last.get("popped") is True and g3.status == "popped", "풍선: 목표 도달 펌프에서 팡!", str(last))
+    check(g3.last_popper_token == qs[0].token, "풍선: 마지막으로 누른 사람이 터뜨린 주인공", g3.last_popper_token)
+    by = {r["nickname"]: r for r in g3.results}
+    check(by["민수"]["rank"] == 1 and by["민수"]["bonus"] == 50 and by["민수"]["popBonus"] == 30 and by["민수"]["points"] == 30 + 50 + 30,
+          "풍선 1위 민수: 30펌프 + 50 + 터뜨림 30 = 110점", by.get("민수"))
+    check(by["지영"]["rank"] == 2 and by["지영"]["bonus"] == 30 and by["지영"]["points"] == 20 + 30, "풍선 2위 지영: 20펌프 + 30 = 50점", by.get("지영"))
+    check(by["철수"]["rank"] == 3 and by["철수"]["bonus"] == 20 and by["철수"]["popBonus"] == 0 and by["철수"]["points"] == 10 + 20,
+          "풍선 3위 철수: 10펌프 + 20 = 30점", by.get("철수"))
+    check([(p.nickname, p.score) for p in qs] == [("민수", 110), ("지영", 50), ("철수", 30)], "풍선: 점수 합계 = 펌프 + 보너스", [(p.nickname, p.score) for p in qs])
+    check(g3.get_player_state(qs[0], t)["popper"] is True and g3.get_player_state(qs[1], t)["popper"] is False, "풍선: 터뜨린 사람에게만 popper=true")
+    nxt = g3.start(t + 1)
+    check(nxt.get("ok") is True and nxt.get("round") == 2 and g3.pumps == {} and g3.results == [], "풍선: 터진 뒤 바로 다음 라운드(round 2, 초기화)", str(nxt))
+    g3.tick(t + 4)
+    check(g3.status == "running", "풍선: 2라운드 running")
+    e = g3.end(t + 5)
+    check(e.get("ok") is True and g3.status == "result" and [(p.nickname, p.score) for p in qs] == [("민수", 110), ("지영", 50), ("철수", 30)], "풍선: 진행 중 MC 종료 시 추가 점수 없이 result", [(p.nickname, p.score) for p in qs])
+
+    # --- ⏱️ 눈감고 10초: 정확 오차 채점 ---
+    room4, bs = new_room(["a", "b", "c", "d", "e", "f"])
+    bt = BlindTimerGame(room4)
+    room4.game = bt
+    bt.start(0)
+    res = bt.handle_input(bs[0], {"type": "stop"}, 1.0)
+    check(res.get("ok") is False and res.get("error") == "not_running", "눈감고 10초: 시작 전 탭 거부")
+    bt.tick(3.0)
+    check(bt.status == "running" and bt.started_at == 3.0 and bt.ends_at == 21.0, "눈감고 10초: 출발 시각·제한시간 18초 설정", (bt.started_at, bt.ends_at))
+    # started=3.0 기준: 12.94→9.94초(오차 60ms), 12.90→9.90(100ms), 13.20→10.20(200ms), 14.0→11.00(1000ms), 14.5→11.50(1500ms), 15.5→12.50(2500ms)
+    for p, tt in zip(bs, [12.94, 12.90, 13.20, 14.0, 14.5, 15.5]):
+        bt.handle_input(p, {"type": "stop", "elapsedMs": 10000}, tt)
+    check(bt.status == "result", "눈감고 10초: 전원 제출 시 자동 마감")
+    check([(r["nickname"], r["elapsedMs"], r["errorMs"], r["rank"], r["points"]) for r in bt.results] == [
+        ("a", 9940, 60, 1, 150), ("b", 9900, 100, 2, 120), ("c", 10200, 200, 3, 100),
+        ("d", 11000, 1000, 4, 60), ("e", 11500, 1500, 5, 30), ("f", 12500, 2500, 6, 10),
+    ], "눈감고 10초: 오차 순 등수 + 150/120/100/60/30/10점", [(r["nickname"], r["errorMs"], r["rank"], r["points"]) for r in bt.results])
+    check([(p.nickname, p.score) for p in bs] == [("a", 150), ("b", 120), ("c", 100), ("d", 60), ("e", 30), ("f", 10)], "눈감고 10초: 점수 반영", [(p.nickname, p.score) for p in bs])
+
+    # 중복 탭 + 동점 처리 + 클라이언트 시간 무시 + 제한시간 자동 마감
+    room5, cs = new_room(["가", "나", "다"])
+    bt2 = BlindTimerGame(room5)
+    room5.game = bt2
+    bt2.start(0)
+    bt2.tick(3.0)
+    bt2.handle_input(cs[0], {"type": "stop"}, 12.95)        # 9.95초 → 오차 50ms
+    dup = bt2.handle_input(cs[0], {"type": "stop"}, 12.99)
+    check(dup.get("ok") is True and dup.get("already") is True and len(bt2.submits) == 1, "눈감고 10초: 두 번째 탭은 무시(딱 1번)", str(dup))
+    bt2.handle_input(cs[1], {"type": "stop"}, 13.05)        # 10.05초 → 오차 50ms(동점)
+    check(bt2.status == "running", "눈감고 10초: 일부만 제출하면 계속 진행")
+    bt2.tick(21.0)                                           # 제한시간(3+18) 종료
+    check(bt2.status == "result" and len(bt2.results) == 2, "눈감고 10초: 18초 제한시간 종료 시 자동 마감(미제출자 제외)", [(r["nickname"], r["rank"], r["points"]) for r in bt2.results])
+    check([(r["nickname"], r["rank"], r["points"]) for r in bt2.results] == [("가", 1, 150), ("나", 1, 150)], "눈감고 10초: 같은 오차는 같은 등수(둘 다 1등 150점)", bt2.results)
+    check(cs[2].score == 0, "눈감고 10초: 미제출자는 0점")
+
+    # --- 🎨 색깔 눈치: 5라운드 · 스트룹 함정 · 속도순 점수 · 헛손질 잠김 ---
+    trap_total, first_trap = 0, False
+    for seed in range(40):
+        r = ColorReflexGame(Room("u", lambda *a, **k: None))
+        r._rng = random.Random(seed)
+        rs = r._make_rounds()
+        trap_total += sum(1 for x in rs if x["trap"])
+        first_trap = first_trap or rs[0]["trap"]
+        if any(x["trap"] and x["word"] == x["color"] for x in rs):
+            trap_total = -999
+        if any((not x["trap"]) and x["word"] != x["color"] for x in rs):
+            trap_total = -999
+    check(not first_trap and trap_total > 20, "색깔: 1라운드는 함정 없음 · 2라운드부터 스트룹 함정 등장(뜻≠색)", f"traps={trap_total}")
+
+    room6, ds = new_room(["a", "b", "c", "d"])
+    cr = ColorReflexGame(room6)
+    room6.game = cr
+    cr._rng = random.Random(7)
+    cr.start(0)
+    check(cr.status == "waiting" and len(cr.rounds) == 5 and 0.8 <= cr.rounds[0]["delay"] <= 2.2, "색깔: 5라운드 + 0.8~2.2초 랜덤 대기", cr.rounds[0])
+    pub = cr.get_player_public(0.5)
+    check("color" not in pub and "word" not in pub, "색깔: 대기 중 색·글자 비공개")
+    sk = cr.handle_action("next", {}, 0.5)
+    check(sk.get("ok") is False, "색깔: 대기 중 '다음' 거부", str(sk))
+    early = cr.handle_input(ds[3], {"type": "tap", "color": "red"}, 0.6)
+    check(early.get("ok") is True and early.get("early") is True and early.get("locked") is True, "색깔: 대기 중 미리 누르면 헛손질 → 잠김", str(early))
+    t_sig = cr.next_signal_at
+    cr.tick(t_sig + 0.001)
+    cur = cr.rounds[0]
+    check(cr.status == "signal" and cr.get_host_state(t_sig + 0.001).get("color") == cur["color"], "색깔: 대기 종료 → 신호 등장", cur)
+    locked = cr.handle_input(ds[3], {"type": "tap", "color": cur["color"]}, t_sig + 0.05)
+    check(locked.get("ok") is False and locked.get("error") == "locked", "색깔: 헛손질한 사람은 신호가 떠도 잠김", str(locked))
+    bad = cr.handle_input(ds[0], {"type": "tap", "color": "purple"}, t_sig + 0.06)
+    check(bad.get("ok") is False and bad.get("error") == "bad_color", "색깔: 없는 색 입력 거부", str(bad))
+    wrong_key = next(k for k in cr.COLOR_KEYS if k != cur["color"])
+    a0 = cr.handle_input(ds[0], {"type": "tap", "color": cur["color"]}, t_sig + 0.251)
+    a0b = cr.handle_input(ds[0], {"type": "tap", "color": wrong_key}, t_sig + 0.260)
+    a1 = cr.handle_input(ds[1], {"type": "tap", "color": cur["color"]}, t_sig + 0.351)
+    a2 = cr.handle_input(ds[2], {"type": "tap", "color": wrong_key}, t_sig + 0.301)
+    check(a0.get("ok") is True and a0.get("recorded") is True, "색깔: 정답 입력 접수", str(a0))
+    check(a0b.get("ok") is True and a0b.get("already") is True, "색깔: 같은 라운드 재입력 무시", str(a0b))
+    check(cr.status == "reveal", "색깔: 전원 응답(답변·헛손질) 시 자동 공개")
+    rv = cr.get_host_state(t_sig + 1)["correct"]
+    check([(x["nickname"], x["ms"], x["rank"], x["points"]) for x in rv] == [("a", 250, 1, 100), ("b", 350, 2, 80)], "색깔: 정답 속도순 1등 100 · 2등 80", rv)
+    rev = cr.get_player_public(t_sig + 1)
+    check(rev["fastest"] == {"nickname": "a", "ms": 250} and rev["wrongCount"] == 1 and rev["early"] == ["d"], "색깔: 최속 반응 250ms · 오답 1 · 헛손질 1", (rev["fastest"], rev["wrongCount"], rev["early"]))
+    check([(p.nickname, p.score) for p in ds] == [("a", 100), ("b", 80), ("c", 0), ("d", 0)], "색깔: 오답·헛손질은 0점", [(p.nickname, p.score) for p in ds])
+    me_c = cr.get_player_state(ds[2], t_sig + 1)
+    check(me_c["correct"] is False and me_c["points"] == 0 and me_c["chosen"] == wrong_key, "색깔: 오답자 개인 상태", me_c)
+
+    # 2라운드: 4명 정답 → 100·80·60·30
+    cr.handle_action("next", {}, t_sig + 2)
+    t2 = cr.next_signal_at
+    cr.tick(t2 + 0.001)
+    c2 = cr.rounds[1]["color"]
+    for i, (p, off) in enumerate(zip([ds[1], ds[0], ds[3], ds[2]], [0.100, 0.200, 0.300, 0.400])):
+        cr.handle_input(p, {"type": "tap", "color": c2}, t2 + off)
+    rv2 = cr.get_host_state(t2 + 1)["correct"]
+    check([(x["nickname"], x["points"]) for x in rv2] == [("b", 100), ("a", 80), ("d", 60), ("c", 30)], "색깔: 4명 정답 → 100·80·60, 4등도 정답 30점", rv2)
+    check([(p.nickname, p.score) for p in ds] == [("a", 180), ("b", 180), ("c", 30), ("d", 60)], "색깔: 라운드 점수 누적", [(p.nickname, p.score) for p in ds])
+
+    # 3~5라운드: 신호 중 MC '지금 공개' → 다음 → … → 결과
+    cr.handle_action("next", {}, t2 + 2)
+    cr.tick(cr.next_signal_at + 0.001)
+    forced = cr.handle_action("next", {}, cr.signal_at + 1)
+    check(forced.get("ok") is True and cr.status == "reveal" and cr.reveal["correctCount"] == 0, "색깔: 신호 중 '지금 공개' → 응답 0명 공개", forced)
+    for _ in range(2):
+        cr.handle_action("next", {}, cr.signal_at + 2)
+        cr.tick(cr.next_signal_at + 0.001)
+        cr.handle_action("next", {}, cr.signal_at + 1)
+    fin = cr.handle_action("next", {}, 100)
+    check(fin.get("ok") is True and cr.status == "result", "색깔: 5라운드 종료 → result", cr.status)
+    check(cr.get_controls(101)[0]["action"] == "start" and cr.get_player_state(ds[0], 101)["gamePoints"] == 180, "색깔: 결과 후 '다시 시작' 컨트롤 · 게임 점수 집계", cr.get_player_state(ds[0], 101))
+
+
+def test_new_games_e2e(port):
+    section("14) 🎈 풍선 터뜨리기 · ⏱️ 눈감고 10초 · 🎨 색깔 눈치 게임 (실서버 E2E)")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng01"
+    host = Host(base)
+    res = host.connect(room)
+    check(res.get("ok") is True, "신규 게임 방(ng01) MC 입장", str(res)[:80])
+    st = host.latest()
+    ids = [g["id"] for g in st.get("gamesMeta", [])]
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex"], "무대 게임 목록에 신규 3종 포함(7종)", ids)
+    p1, p2, p3 = Player(base), Player(base), Player(base)
+    for p in (p1, p2, p3):
+        p.connect()
+    for p, n in zip((p1, p2, p3), ("민수", "지영", "철수")):
+        r = p.join(room, n)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 3, timeout=5)
+
+    # ------------------------------------------------------------ 🎈 풍선 터뜨리기
+    res = host.action("select_game", {"gameId": "balloon_pop"})
+    check(res.get("ok") is True, "풍선 터뜨리기 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "idle", timeout=3)
+    check(st is not None and st["game"]["controls"][0]["action"] == "start", "풍선 준비 상태 + 시작 컨트롤", None if st is None else st["game"]["controls"])
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("target") == 60, "풍선 시작: 3명 기준 목표 압력 60회 자동 설정", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "countdown", timeout=3, since=since)
+    check(st is not None and st["game"]["state"]["countdownEndsAt"], "풍선 3초 카운트다운 진입", None if st is None else st["game"]["status"])
+    early = p1.input({"type": "pump"})
+    check(early.get("ok") is False and early.get("error") == "not_running", "풍선: 카운트다운 중 펌프 무시", str(early))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "running", timeout=5, since=since)
+    check(st is not None and st["game"]["state"]["target"] == 60, "풍선: 카운트다운 후 펌프질 시작", None if st is None else st["game"]["status"])
+
+    for _ in range(6):
+        p1.input({"type": "pump"})
+        time.sleep(0.08)
+    for _ in range(3):
+        p2.input({"type": "pump"})
+        time.sleep(0.08)
+    st_live = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["state"].get("totalPumps") == 9, timeout=3, since=since)
+    check(st_live is not None and st_live["game"]["state"]["pressure"] == 15.0, "풍선: 실시간 압력 15% (9/60회)", None if st_live is None else st_live["game"]["state"].get("pressure"))
+    if st_live:
+        lv = st_live["game"]["state"]["live"]
+        check(lv and lv[0]["nickname"] == "민수" and lv[0]["pumps"] == 6 and lv[1]["nickname"] == "지영" and lv[1]["pumps"] == 3, "풍선: 실시간 기여 순위 반영", lv[:2])
+    ps_live = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "running" and s["game"]["me"].get("pumps") == 6 and s["game"]["state"].get("totalPumps") == 9, timeout=3, since=0)
+    check(ps_live is not None and ps_live["game"]["state"].get("pressure") == 15.0 and ps_live["you"]["score"] == 6, "폰 화면: 내 펌프 6회 · 압력 15% · 내 점수 6", None if ps_live is None else (ps_live["game"]["me"], ps_live["you"]["score"]))
+
+    rapid = [p3.input({"type": "pump"}) for _ in range(20)]
+    rapid_ok = sum(1 for x in rapid if x.get("ok"))
+    rapid_fast = sum(1 for x in rapid if x.get("error") == "too_fast")
+    check(rapid_ok == 15 and rapid_fast == 5, "풍선: 초당 15회 초과 연타는 too_fast로 차단", f"ok={rapid_ok} too_fast={rapid_fast}")
+
+    popped_ack = None
+    # 남은 36회도 쿨타임 없이(초당 15회 이하) 채우되, 최종 횟수가 서로 다르도록 분배: 민수 28 · 지영 17 · 철수 15
+    quota = {p1: 22, p2: 14, p3: 0}
+    t0 = time.time()
+    while time.time() - t0 < 12:
+        cur = host.latest()
+        if not cur["game"] or cur["game"]["status"] != "running":
+            break
+        for p in (p1, p2, p3):
+            if quota[p] > 0:
+                r = p.input({"type": "pump"})
+                if r.get("ok"):
+                    quota[p] -= 1
+                if r.get("popped"):
+                    popped_ack = r
+        time.sleep(0.07)
+    st_pop = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "popped", timeout=6, since=since)
+    check(st_pop is not None and popped_ack is not None, "풍선: 목표 압력 도달 → 팡! (popped)", None if st_pop is None else st_pop["game"]["status"])
+    gs = st_pop["game"]["state"] if st_pop else {}
+    check(gs.get("pressure") == 100.0 and gs.get("totalPumps") == 60, "풍선: 압력 100% · 총 펌프 60회", (gs.get("pressure"), gs.get("totalPumps")))
+    check(gs.get("popper") and gs["popper"]["nickname"] in ("민수", "지영", "철수") and gs["popper"]["popBonus"] == 30, "풍선: 터뜨린 주인공 공개 + 특별 보너스 30점", gs.get("popper"))
+    results = gs.get("results", [])
+    by = {r["nickname"]: r for r in results}
+    check(len(results) == 3 and [r["rank"] for r in results] == [1, 2, 3], "풍선: 기여 순위 결과 3명", results)
+    if results:
+        top, second, third = results[0], results[1], results[2]
+        check(top["bonus"] == 50 and top["points"] == top["pumps"] + 50 + top["popBonus"], "풍선 1위: 펌프 + 기여 50 + (터뜨렸다면 30)", top)
+        check(second["bonus"] == 30 and second["points"] == second["pumps"] + 30 + second["popBonus"], "풍선 2위: 펌프 + 기여 30", second)
+        check(third["bonus"] == 20 and third["points"] == third["pumps"] + 20 + third["popBonus"], "풍선 3위: 펌프 + 기여 20", third)
+        popper = gs["popper"]["nickname"]
+        check(by[popper]["popper"] is True and by[popper]["popBonus"] == 30 and sum(1 for r in results if r["popper"]) == 1, "풍선: 터뜨린 사람 1명에게만 +30", by[popper])
+        lb = {x["nickname"]: x["score"] for x in st_pop["leaderboard"]}
+        check(lb == {n: by[n]["points"] for n in by}, "풍선: 누적 점수 = 펌프 + 기여 + 터뜨림 보너스", f"got={lb} expect={ {n: by[n]['points'] for n in by} }")
+        check(st_pop["game"]["controls"] and st_pop["game"]["controls"][0]["action"] == "start" and "한 번 더" in st_pop["game"]["controls"][0]["label"], "풍선: 터진 뒤 MC '한 번 더' 컨트롤", st_pop["game"]["controls"])
+        pp = {"민수": p1, "지영": p2, "철수": p3}
+        for n, p in pp.items():
+            ps_res = p.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "popped" and s["game"]["me"].get("result") is not None, timeout=4, since=0)
+            okp = ps_res is not None and ps_res["game"]["me"]["result"]["points"] == by[n]["points"] and ps_res["you"]["score"] == by[n]["points"]
+            check(okp, f"폰 화면: {n} 풍선 결과·점수 반영", None if ps_res is None else (ps_res["game"]["me"], ps_res["you"]["score"]))
+        sp = pp[popper].wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "popped" and s["game"]["me"].get("popper") is True, timeout=4, since=0)
+        check(sp is not None and sp["game"]["me"]["result"]["popBonus"] == 30, f"폰 화면: 터뜨린 주인공({popper}) popper=true + popBonus 30", None if sp is None else sp["game"]["me"])
+
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("round") == 2 and res.get("target") == 60, "풍선: 터진 뒤 바로 다음 라운드 시작(round 2)", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "countdown" and s["game"]["state"]["round"] == 2, timeout=3, since=since)
+    check(st is not None and st["game"]["state"]["totalPumps"] == 0 and st["game"]["state"]["pressure"] == 0.0 and st["game"]["state"].get("popper") is None, "풍선 새 라운드: 펌프·압력·주인공 초기화", None if st is None else st["game"]["state"])
+    res = host.action("end")
+    check(res.get("ok") is True, "풍선: 카운트다운 중 MC 취소", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "result", timeout=3, since=since)
+    check(st is not None and {x["nickname"]: x["score"] for x in st["leaderboard"]} == lb, "풍선: 취소해도 점수는 그대로(result 포디움)", None if st is None else [x["score"] for x in st["leaderboard"]])
+
+    # ------------------------------------------------------------ ⏱️ 눈감고 10초
+    res = host.action("select_game", {"gameId": "blind_timer"})
+    check(res.get("ok") is True, "눈감고 10초 선택", str(res))
+    host.action("reset_scores")
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True, "눈감고 10초 시작", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "countdown", timeout=3, since=since)
+    check(st is not None and st["game"]["state"]["target"] == 10.0, "눈감고 10초 카운트다운 + 목표 10.00초", None if st is None else st["game"]["state"].get("target"))
+    early = p1.input({"type": "stop"})
+    check(early.get("ok") is False and early.get("error") == "not_running", "눈감고 10초: 카운트다운 중 '지금!' 거부", str(early))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "running", timeout=5, since=since)
+    check(st is not None and st["game"]["state"].get("startedAt") and st["game"]["state"].get("showUntil") - st["game"]["state"]["startedAt"] == 3000, "출발 + 타이머 3초 표시(showUntil-startedAt=3000ms)", None if st is None else st["game"]["state"])
+    ps1 = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "running", timeout=3, since=0)
+    check(ps1 is not None and ps1["game"]["state"].get("startedAt") == st["game"]["state"]["startedAt"] and ps1["game"]["state"].get("showTime") == 3.0, "폰 화면에도 출발 시각·가림 시간 내려옴", None if ps1 is None else ps1["game"]["state"])
+
+    time.sleep(0.4)
+    a1 = p1.input({"type": "stop", "elapsedMs": 10000})   # 가짜 클라이언트 시간은 무시돼야 함
+    check(a1.get("ok") is True and a1.get("submitted") is True and "elapsedMs" not in a1, "p1 '지금!' 제출(서버 시각만 사용)", str(a1))
+    dup = p1.input({"type": "stop"})
+    check(dup.get("ok") is True and dup.get("already") is True and dup.get("submittedCount") == 1, "눈감고 10초: 두 번째 탭 무시(딱 1번)", str(dup))
+    ps_mid = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "running" and s["game"]["me"].get("submitted") is True, timeout=3, since=0)
+    check(ps_mid is not None and ps_mid["game"]["me"].get("result") is None and "elapsedMs" not in ps_mid["game"]["me"], "제출 직후에도 내 기록은 결과 발표 전까지 비공개", None if ps_mid is None else {k: ps_mid["game"]["me"].get(k) for k in ("submitted", "result")})
+    time.sleep(0.2)
+    p2.input({"type": "stop"})
+    st_mid = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["state"].get("submittedCount") == 2, timeout=3, since=since)
+    check(st_mid is not None and st_mid["game"]["status"] == "running", "2명 제출 시점엔 아직 진행 중 + 제출자 수 실시간 반영", None if st_mid is None else st_mid["game"]["state"].get("submittedCount"))
+    time.sleep(0.15)
+    p3.input({"type": "stop"})
+    st_res = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "result", timeout=4, since=since)
+    check(st_res is not None, "눈감고 10초: 전원 제출 → 자동 마감(result)", None if st_res is None else st_res["game"]["status"])
+    rs = st_res["game"]["state"]["results"] if st_res else []
+    check(len(rs) == 3 and [r["rank"] for r in rs] == [1, 2, 3], "눈감고 10초: 3명 등수 1·2·3", rs)
+    check(len(rs) == 3 and [r["errorMs"] for r in rs] == sorted(r["errorMs"] for r in rs), "눈감고 10초: 오차 오름차순 정렬", [r["errorMs"] for r in rs])
+    check(all(r["errorMs"] == abs(r["elapsedMs"] - 10000) for r in rs), "눈감고 10초: 오차 = |기록 - 10.00초|", [(r["elapsedMs"], r["errorMs"]) for r in rs])
+    check(all(r["elapsedMs"] < 3000 for r in rs), "눈감고 10초: 클라이언트가 보낸 가짜 시간(10000ms) 무시", [r["elapsedMs"] for r in rs])
+    check([r["points"] for r in rs] == [150, 120, 100], "눈감고 10초: 1~3등 차등 점수 150·120·100", [r["points"] for r in rs])
+    lb2 = {x["nickname"]: x["score"] for x in (st_res["leaderboard"] if st_res else [])}
+    check(lb2 == {r["nickname"]: r["points"] for r in rs}, "눈감고 10초: 순위표에 점수 반영", lb2)
+    for i, p in enumerate((p1, p2, p3)):
+        sres = p.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "result" and s["game"]["me"].get("result") is not None, timeout=3, since=0)
+        n = ("민수", "지영", "철수")[i]
+        r_exp = next((r for r in rs if r["nickname"] == n), None)
+        okp = sres is not None and r_exp is not None and sres["game"]["me"]["result"]["elapsedMs"] == r_exp["elapsedMs"] and sres["you"]["score"] == r_exp["points"]
+        check(okp, f"폰 화면: {n} 내 기록·오차·점수 표시", None if sres is None else sres["game"]["me"])
+
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True, "눈감고 10초 두 번째 판 시작", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "running", timeout=5, since=since)
+    check(st is not None, "눈감고 10초 두 번째 판 running")
+    time.sleep(0.3)
+    p2.input({"type": "stop"})
+    res = host.action("end")
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "result" and s["game"]["state"].get("results") and s["game"]["state"]["results"][0]["nickname"] == "지영", timeout=3, since=since)
+    check(res.get("ok") is True and st is not None and len(st["game"]["state"]["results"]) == 1, "눈감고 10초: MC '지금 마감' → 제출자 1명만 결과", None if st is None else st["game"]["state"].get("results"))
+
+    # ------------------------------------------------------------ 🎨 색깔 눈치 게임
+    res = host.action("select_game", {"gameId": "color_reflex"})
+    check(res.get("ok") is True, "색깔 눈치 게임 선택", str(res))
+    host.action("reset_scores")
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("rounds") == 5, "색깔 눈치 게임 시작(5라운드)", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "waiting" and s["game"]["state"]["round"] == 1, timeout=3, since=since)
+    check(st is not None and "color" not in st["game"]["state"] and "word" not in st["game"]["state"], "색깔: 대기 중 색·글자 비공개", None if st is None else list(st["game"]["state"].keys()))
+    sig_delay = st["game"]["state"].get("delay") if st else None
+    sig_left = (st["game"]["state"].get("nextSignalAt") - st["serverNow"]) if st else None
+    check(st is not None and 0.8 <= sig_delay <= 2.2 and -200 <= sig_left <= 2300, "색깔: 0.8~2.2초 랜덤 대기 뒤 신호 예정", (sig_delay, sig_left))
+    early = p3.input({"type": "tap", "color": "red"})
+    check(early.get("ok") is True and early.get("early") is True and early.get("locked") is True, "색깔: 대기 중 미리 누르면 헛손질 → 잠김", str(early))
+    ps3 = p3.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["me"].get("early") is True, timeout=3, since=0)
+    check(ps3 is not None, "폰 화면: 헛손질 잠김 상태 반영", None if ps3 is None else ps3["game"]["me"])
+    st_sig = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "signal" and s["game"]["state"]["round"] == 1, timeout=4, since=since)
+    sig = st_sig["game"]["state"] if st_sig else {}
+    check(st_sig is not None and sig.get("color") in ("red", "blue", "yellow", "green") and sig.get("word") in ("red", "blue", "yellow", "green"), "색깔: 신호 등장(색·글자 공개) + 반응 0명", None if st_sig is None else (sig.get("color"), sig.get("word")))
+    ps_sig = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "signal" and s["game"]["state"]["round"] == 1, timeout=3, since=0)
+    check(ps_sig is not None and ps_sig["game"]["state"].get("color") == sig.get("color") and ps_sig["game"]["state"].get("colors") and len(ps_sig["game"]["state"]["colors"]) == 4, "폰 화면에도 색 신호·4색 버튼 정보 내려옴", None if ps_sig is None else ps_sig["game"]["state"].get("color"))
+    correct_color = sig.get("color")
+    wrong_color = next((c["key"] for c in sig.get("colors", []) if c["key"] != correct_color), None)
+    locked = p3.input({"type": "tap", "color": correct_color})
+    check(locked.get("ok") is False and locked.get("error") == "locked", "색깔: 헛손질한 사람은 신호가 떠도 잠김", str(locked))
+    bad = p1.input({"type": "tap", "color": "purple"})
+    check(bad.get("ok") is False and bad.get("error") == "bad_color", "색깔: 없는 색 입력 거부", str(bad))
+    time.sleep(0.05)
+    a1 = p1.input({"type": "tap", "color": correct_color})
+    a1b = p1.input({"type": "tap", "color": wrong_color})
+    check(a1.get("ok") is True and a1.get("recorded") is True, "색깔: p1 정답 입력 접수", str(a1))
+    check(a1b.get("ok") is True and a1b.get("already") is True, "색깔: 같은 라운드 재입력 무시", str(a1b))
+    time.sleep(0.08)
+    a2 = p2.input({"type": "tap", "color": wrong_color})
+    check(a2.get("ok") is True and a2.get("recorded") is True, "색깔: p2 오답 입력 접수", str(a2))
+    st_rev = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "reveal" and s["game"]["state"]["round"] == 1, timeout=4, since=since)
+    check(st_rev is not None, "색깔: 전원 응답 → 자동 공개(reveal)", None if st_rev is None else st_rev["game"]["status"])
+    rv = st_rev["game"]["state"] if st_rev else {}
+    check([(x["nickname"], x["points"]) for x in rv.get("correct", [])] == [("민수", 100)], "색깔: 정답자 민수 1등 +100점", rv.get("correct"))
+    check(rv.get("fastest") and rv["fastest"]["nickname"] == "민수" and rv["fastest"]["ms"] >= 40, "색깔: 최속 반응 시간(ms) 공개", rv.get("fastest"))
+    check(rv.get("wrongCount") == 1 and rv.get("wrong", [{}])[0].get("nickname") == "지영" and rv.get("early") == ["철수"], "색깔: 오답 1명(지영)·헛손질 1명(철수) 분류", (rv.get("wrong"), rv.get("early")))
+    lb3 = {x["nickname"]: x["score"] for x in (st_rev["leaderboard"] if st_rev else [])}
+    check(lb3 == {"민수": 100, "지영": 0, "철수": 0}, "색깔: 1라운드 점수 반영(오답·헛손질 0점)", lb3)
+    ps1r = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "reveal" and s["game"]["me"].get("correct") is True, timeout=3, since=0)
+    check(ps1r is not None and ps1r["game"]["me"]["rank"] == 1 and ps1r["game"]["me"]["points"] == 100 and ps1r["game"]["me"]["ms"] == rv.get("fastest", {}).get("ms"), "폰 화면: 민수 정답 1등·반응시간·+100점", None if ps1r is None else ps1r["game"]["me"])
+
+    since = len(host.states)
+    res = host.action("next")
+    check(res.get("ok") is True and res.get("round") == 2, "색깔: MC 다음 라운드(2/5)", str(res))
+    st_w2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "waiting" and s["game"]["state"]["round"] == 2, timeout=3, since=since)
+    check(st_w2 is not None, "색깔: 2라운드 대기 진입(이전 답안 초기화)", None if st_w2 is None else st_w2["game"]["status"])
+    skip = host.action("next")
+    check(skip.get("ok") is False, "색깔: 대기 중 '다음'은 거부", str(skip))
+    st_sig2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "signal" and s["game"]["state"]["round"] == 2, timeout=4, since=since)
+    check(st_sig2 is not None, "색깔: 2라운드 신호 등장", None if st_sig2 is None else st_sig2["game"]["status"])
+    c2 = st_sig2["game"]["state"]["color"] if st_sig2 else correct_color
+    time.sleep(0.04)
+    p1.input({"type": "tap", "color": c2})
+    time.sleep(0.07)
+    p2.input({"type": "tap", "color": c2})
+    time.sleep(0.07)
+    p3.input({"type": "tap", "color": c2})
+    st_rev2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "reveal" and s["game"]["state"]["round"] == 2, timeout=4, since=since)
+    corr2 = st_rev2["game"]["state"]["correct"] if st_rev2 else []
+    check([(x["nickname"], x["points"]) for x in corr2] == [("민수", 100), ("지영", 80), ("철수", 60)], "색깔: 2라운드 전원 정답 → 속도순 100·80·60", corr2)
+    check(len(corr2) == 3 and corr2[0]["ms"] <= corr2[1]["ms"] <= corr2[2]["ms"], "색깔: 반응 시간 오름차순", [x["ms"] for x in corr2])
+
+    for rnd in (3, 4, 5):
+        since = len(host.states)
+        res = host.action("next")
+        st = host.wait_state(lambda s, rnd=rnd: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "waiting" and s["game"]["state"]["round"] == rnd, timeout=3, since=since)
+        stsg = host.wait_state(lambda s, rnd=rnd: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "signal" and s["game"]["state"]["round"] == rnd, timeout=4, since=since)
+        if rnd == 3:
+            check(res.get("ok") is True and st is not None and stsg is not None, "색깔: 3라운드 대기 → 신호 자동 등장", None if stsg is None else stsg["game"]["status"])
+            res3 = host.action("next")   # 신호 중 '지금 공개'
+            st_r = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "reveal" and s["game"]["state"]["round"] == 3, timeout=3, since=since)
+            check(res3.get("ok") is True and st_r is not None and st_r["game"]["state"]["correctCount"] == 0, "색깔: 신호 중 '지금 공개' → 응답 0명 공개", None if st_r is None else st_r["game"]["state"].get("correctCount"))
+            continue
+        res = host.action("next")
+        st_r = host.wait_state(lambda s, rnd=rnd: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "reveal" and s["game"]["state"]["round"] == rnd, timeout=3, since=since)
+        check(res.get("ok") is True and st_r is not None, f"색깔: {rnd}라운드 진행", None if st_r is None else st_r["game"]["status"])
+    since = len(host.states)
+    res = host.action("next")
+    st_end = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "result", timeout=3, since=since)
+    check(res.get("ok") is True and st_end is not None, "색깔: 5라운드 종료 → 결과 화면(포디움)", None if st_end is None else st_end["game"]["status"])
+    lb_end = {x["nickname"]: x["score"] for x in (st_end["leaderboard"] if st_end else [])}
+    check(lb_end == {"민수": 200, "지영": 80, "철수": 60}, "색깔: 최종 점수 = 1라운드 + 2라운드 합", lb_end)
+    ps_end = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "result", timeout=3, since=0)
+    check(ps_end is not None and ps_end["game"]["me"].get("gamePoints") == 200, "폰 화면: 이번 게임 획득 점수(gamePoints) 200", None if ps_end is None else ps_end["game"]["me"])
+
+    host.action("clear_game")
+    for p in (p1, p2, p3):
+        p.close()
+    host.close()
+
+
+def test_new_games_team(port):
+    section("15) 👥 신규 게임 3종 팀전 — 팀별 풍선 기여 · 팀 총점 자동 합산")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng02"
+    host = Host(base)
+    host.connect(room)
+    host.action("team_toggle", {"enabled": True})
+    st = host.wait_state(lambda s: s.get("teamMode") is True and len(s.get("teams", [])) == 2, timeout=3)
+    teams = st["teams"] if st else []
+    check(len(teams) == 2 and [t["name"] for t in teams] == ["청팀", "백팀"], "신규 게임 팀전 방(ng02): 기본 청팀·백팀", [t["name"] for t in teams])
+    t1, t2 = teams[0]["id"], teams[1]["id"]
+    pa, pb, pc, pd = Player(base), Player(base), Player(base), Player(base)
+    for p in (pa, pb, pc, pd):
+        p.connect()
+    ra = pa.join(room, "민수", team_id=t1)
+    rb = pb.join(room, "지영", team_id=t1)
+    rc = pc.join(room, "철수", team_id=t2)
+    rd = pd.join(room, "영희", team_id=t2)
+    check(all(r.get("ok") for r in (ra, rb, rc, rd)), "관객 4명 입장 (청팀 민수·지영 · 백팀 철수·영희)", [r.get("ok") for r in (ra, rb, rc, rd)])
+    host.wait_state(lambda s: s["onlineCount"] == 4, timeout=5)
+
+    # ---- 🎈 풍선 터뜨리기 팀전
+    host.action("select_game", {"gameId": "balloon_pop"})
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("target") == 80, "풍선(4명): 목표 80회 자동 설정", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "running", timeout=5, since=since)
+    check(st is not None, "풍선 팀전 running 진입")
+    t0 = time.time()
+    quota = {pa: 32, pb: 22, pc: 16, pd: 10}     # 합 80회 (동점 없이 1·2·3·4위)
+    while time.time() - t0 < 15:
+        cur = host.latest()
+        if not cur["game"] or cur["game"]["status"] != "running":
+            break
+        for p in (pa, pb, pc, pd):
+            if quota[p] > 0:
+                r = p.input({"type": "pump"})
+                if r.get("ok"):
+                    quota[p] -= 1
+        time.sleep(0.07)
+    st_pop = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "popped", timeout=8, since=since)
+    check(st_pop is not None, "풍선 팀전: 목표 도달 → 팡!", None if st_pop is None else st_pop["game"]["status"])
+    gs = st_pop["game"]["state"] if st_pop else {}
+    by = {r["nickname"]: r for r in gs.get("results", [])}
+    tc = {t["name"]: t for t in gs.get("teamContrib", [])}
+    want1 = by.get("민수", {}).get("pumps", 0) + by.get("지영", {}).get("pumps", 0)
+    want2 = by.get("철수", {}).get("pumps", 0) + by.get("영희", {}).get("pumps", 0)
+    check(len(by) == 4 and tc.get("청팀", {}).get("pumps") == want1 and tc.get("백팀", {}).get("pumps") == want2, "풍선: 팀별 기여 = 팀원 펌프 합계", tc)
+    check(want1 + want2 == 80 and tc.get("청팀", {}).get("pct", 0) + tc.get("백팀", {}).get("pct", 0) >= 99.0, "풍선: 팀별 기여 합 80회 + 기여 비율(%)", [(t["name"], t["pumps"], t["pct"]) for t in gs.get("teamContrib", [])])
+    tl = {t["id"]: t for t in (st_pop["teamLeaderboard"] if st_pop else [])}
+    exp1 = by.get("민수", {}).get("points", 0) + by.get("지영", {}).get("points", 0)
+    exp2 = by.get("철수", {}).get("points", 0) + by.get("영희", {}).get("points", 0)
+    check(tl.get(t1, {}).get("total") == exp1 and tl.get(t2, {}).get("total") == exp2 and exp1 + exp2 == 80 + 50 + 30 + 20 + 30,
+          "풍선: 팀 총점 = 팀원 점수(펌프+보너스) 합 · 전체 합 = 210", [(t["name"], t["total"]) for t in st_pop["teamLeaderboard"]])
+    psa = pa.wait_state(lambda s: s["game"] and s["game"]["id"] == "balloon_pop" and s["game"]["status"] == "popped" and s["game"]["me"].get("teamPumps") is not None, timeout=4, since=0)
+    check(psa is not None and psa["game"]["me"]["teamPumps"] == want1 and psa["game"]["me"]["teamName"] == "청팀" and psa["you"]["teamTotal"] == exp1,
+          "폰 화면: 우리 팀 기여 횟수·팀 총점 표시", None if psa is None else (psa["game"]["me"], psa["you"]))
+
+    # ---- ⏱️ 눈감고 10초 팀전
+    host.action("reset_scores")
+    host.action("select_game", {"gameId": "blind_timer"})
+    since = len(host.states)
+    res = host.action("start")
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "running", timeout=5, since=since)
+    check(st is not None, "눈감고 10초 팀전 running")
+    time.sleep(0.2)
+    for p in (pa, pb, pd, pc):
+        p.input({"type": "stop"})
+        time.sleep(0.06)
+    st_res = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "blind_timer" and s["game"]["status"] == "result", timeout=4, since=since)
+    check(st_res is not None, "눈감고 10초 팀전: 전원 제출 → 자동 마감")
+    rs = st_res["game"]["state"]["results"] if st_res else []
+    check([r["points"] for r in rs] == [150, 120, 100, 10], "눈감고 10초(4명): 1·2·3등 150·120·100 + 4등 참가 10점", [(r["nickname"], r["points"], r["errorMs"]) for r in rs])
+    pts = {r["nickname"]: r["points"] for r in rs}
+    tl2 = {t["id"]: t for t in (st_res["teamLeaderboard"] if st_res else [])}
+    e1 = pts.get("민수", 0) + pts.get("지영", 0)
+    e2 = pts.get("철수", 0) + pts.get("영희", 0)
+    check(tl2.get(t1, {}).get("total") == e1 and tl2.get(t2, {}).get("total") == e2 and e1 + e2 == 380, "눈감고 10초: 점수가 팀 총점에 자동 합산", [(t["name"], t["total"]) for t in st_res["teamLeaderboard"]])
+
+    # ---- 🎨 색깔 눈치 게임 팀전
+    host.action("reset_scores")
+    host.action("select_game", {"gameId": "color_reflex"})
+    since = len(host.states)
+    res = host.action("start")
+    st_sig = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "signal" and s["game"]["state"]["round"] == 1, timeout=4, since=since)
+    check(st_sig is not None, "색깔 팀전: 1라운드 신호 등장")
+    sg = st_sig["game"]["state"] if st_sig else {}
+    c1 = sg.get("color")
+    wrong = next((x["key"] for x in sg.get("colors", []) if x["key"] != c1), None)
+    time.sleep(0.05)
+    pa.input({"type": "tap", "color": c1})     # 청팀 민수 1등 100
+    time.sleep(0.06)
+    pc.input({"type": "tap", "color": c1})     # 백팀 철수 2등 80
+    time.sleep(0.06)
+    pb.input({"type": "tap", "color": c1})     # 청팀 지영 3등 60
+    time.sleep(0.06)
+    pd.input({"type": "tap", "color": wrong})  # 백팀 영희 오답 0 → 전원 응답 → 자동 공개
+    st_rev = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "reveal" and s["game"]["state"]["round"] == 1, timeout=4, since=since)
+    check(st_rev is not None and [(x["nickname"], x["points"]) for x in st_rev["game"]["state"].get("correct", [])] == [("민수", 100), ("철수", 80), ("지영", 60)],
+          "색깔 팀전: 정답 속도순 100·80·60점", None if st_rev is None else st_rev["game"]["state"].get("correct"))
+    tl3 = {t["id"]: t for t in (st_rev["teamLeaderboard"] if st_rev else [])}
+    check(tl3.get(t1, {}).get("total") == 160 and tl3.get(t2, {}).get("total") == 80, "색깔: 점수가 팀 총점에 합산(청팀 160 · 백팀 80)", [(t["name"], t["total"]) for t in (st_rev["teamLeaderboard"] if st_rev else [])])
+    psa = pa.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "reveal" and s["game"]["me"].get("correct") is True, timeout=3, since=0)
+    check(psa is not None and psa["game"]["me"]["rank"] == 1 and psa["game"]["me"]["points"] == 100 and psa["you"]["teamTotal"] == 160, "폰 화면: 민수 정답 1등 +100 · 청팀 총점 160", None if psa is None else (psa["game"]["me"], psa["you"]))
+    host.action("next")
+    st_w = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "waiting" and s["game"]["state"]["round"] == 2, timeout=3, since=since)
+    check(st_w is not None, "색깔 팀전: 다음 라운드 대기 진입")
+    res = host.action("end")
+    st_end = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "color_reflex" and s["game"]["status"] == "result", timeout=3, since=since)
+    check(res.get("ok") is True and st_end is not None and st_end["game"]["controls"][0]["action"] == "start", "색깔: 대기 중 MC 중도 종료 → 결과 화면 + '다시 시작' 컨트롤", None if st_end is None else st_end["game"]["controls"])
+    check({t["id"]: t["total"] for t in (st_end["teamLeaderboard"] if st_end else [])}.get(t1) == 160, "중도 종료 후에도 팀 총점 유지", None if st_end is None else [(t["name"], t["total"]) for t in st_end["teamLeaderboard"]])
+
+    host.action("clear_game")
+    host.action("team_toggle", {"enabled": False})
+    for p in (pa, pb, pc, pd):
+        p.close()
+    host.close()
+
+
 def test_plugin_discovery():
     section("11) 게임 플러그인 자동 등록 (템플릿 복사 3단계)")
     tpl = open(os.path.join(ROOT, "games", "_template.py"), encoding="utf-8").read()
@@ -965,6 +1531,9 @@ def main():
         test_websocket_upgrade(port)
         test_players_and_games(port)
         test_team_mode(port)
+        test_new_games_e2e(port)
+        test_new_games_team(port)
+        test_unit_new_games()
         test_plugin_discovery()
     finally:
         proc.terminate()
