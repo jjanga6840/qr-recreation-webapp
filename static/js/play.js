@@ -392,11 +392,12 @@
       const g = state.game;
       if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
     }
-    if (key.includes('|lucky_run|done') || key.includes('|call_puppy|done')) {
+    if (key.includes('|lucky_run|done') || key.includes('|call_puppy|done') || key.includes('|kart_race|done') || key.includes('|snowball_fight|done')) {
       const g = state.game;
       if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
     }
-    if (!key.includes('|lucky_draw|') && !key.includes('|lucky_run|') && !key.includes('|call_puppy|')) confettiFired = false;
+    if (!key.includes('|lucky_draw|') && !key.includes('|lucky_run|') && !key.includes('|call_puppy|')
+      && !key.includes('|kart_race|') && !key.includes('|snowball_fight|')) confettiFired = false;
     if (!key.includes('|call_puppy|measuring')) stopPuppyAudio();
   }
 
@@ -404,7 +405,10 @@
     const g = state.game;
     const stage = $('playStage');
     if (!g) { stage.innerHTML = waitingSkeleton(null); return; }
-    if (g.status === 'idle') { stage.innerHTML = waitingSkeleton(g); return; }
+    if (g.status === 'idle') {
+      if (g.id === 'kart_race') { stage.innerHTML = kartIdleView(g); bindKartIdle(g); return; }
+      stage.innerHTML = waitingSkeleton(g); return;
+    }
     switch (g.id) {
       case 'tap_rush': stage.innerHTML = tapView(g); bindTap(g); break;
       case 'ox_quiz': stage.innerHTML = oxView(g); bindOx(); break;
@@ -415,6 +419,11 @@
       case 'color_reflex': stage.innerHTML = colorView(g); bindColor(g); break;
       case 'lucky_run': stage.innerHTML = luckyRunView(g); bindLuckyRun(g); break;
       case 'call_puppy': stage.innerHTML = callPuppyView(g); bindCallPuppy(g); break;
+      case 'kart_race':
+        if (g.status === 'done' || g.status === 'result') { stage.innerHTML = kartDoneView(g); }
+        else { stage.innerHTML = kartRunView(g); bindKartRun(g); }
+        break;
+      case 'snowball_fight': stage.innerHTML = snowballView(g); bindSnowball(g); break;
       default: stage.innerHTML = genericView(g); bindGeneric(g); break;
     }
   }
@@ -1257,6 +1266,354 @@
     startPuppyMic();
   }
 
+  /* ---- 🏎️ 팀 카트 레이스 ---- */
+  function kartIdleView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    if ((s.mode || 'solo') === 'team') {
+      const team = meS.team && meS.team.name ? meS.team : null;
+      const badge = team ? `<span class="pkr-team-badge" style="background:${esc(team.color)};color:${esc(team.textColor)}">${esc(team.name)}</span>` : '';
+      return `<div class="p-stage-view p-kartrace pkr-idle">
+        <div class="pkr-idle-emoji">🏎️</div>
+        <div class="p-title">팀 카트 레이스</div>
+        <div class="p-sub">${team ? `우리 팀 ${badge}<br>` : ''}팀 대표 운전수 1명이 ◀ ▶ 로 운전!<br>나머지 팀원은 🔥 응원 부스터로 가속!</div>
+        <button class="pkr-volunteer" id="pkrVolunteer" type="button">🙋 내가 운전할래!</button>
+        <div class="pkr-vol-status" id="pkrVolStatus"></div>
+        <div class="pkr-tip">📱 폰을 가로로 돌리면 더 편해요! (세로에서도 OK)</div>
+      </div>`;
+    }
+    return `<div class="p-stage-view p-kartrace pkr-idle">
+        <div class="pkr-idle-emoji">🏎️</div>
+        <div class="p-title">카트 레이스</div>
+        <div class="p-sub">곳 출발! 모두가 각자 카트를 몰고 달려요.<br>◀ 왼쪽 / 오른쪽 ▶ 버튼으로 3레인을 옮겨 다니며<br>⚡ 부스터는 먹고 🚧 장애물은 피하세요!</div>
+        <div class="pkr-tip">📱 폰을 가로로 돌리면 더 편해요!</div>
+      </div>`;
+  }
+
+  function bindKartIdle(g) {
+    const btn = $('pkrVolunteer');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      if (!state || !state.game || state.game.id !== 'kart_race' || state.game.status !== 'idle') return;
+      btn.disabled = true;
+      socket.emit('player:input', { type: 'volunteer' }, (res) => {
+        btn.disabled = false;
+        if (res && res.ok) {
+          toast('운전수로 나섰어요! 🏎️');
+          if (navigator.vibrate) { try { navigator.vibrate(20); } catch (err) { /* ignore */ } }
+        } else if (res && res.message) {
+          toast(res.message);
+        }
+      });
+    });
+  }
+
+  function updateKartIdle(g) {
+    const btn = $('pkrVolunteer');
+    if (!btn) return;
+    const meS = g.me || {};
+    const status = $('pkrVolStatus');
+    if (!meS.team) {
+      btn.disabled = true;
+      btn.textContent = '먼저 내 팀을 골라 주세요';
+      if (status) status.textContent = '';
+      return;
+    }
+    if (meS.volunteered) {
+      btn.disabled = true;
+      btn.textContent = '✅ 내가 운전수!';
+      if (status) status.textContent = '출발하면 ◀ ▶ 로 우리 팀 카트를 운전해요!';
+    } else if (meS.volunteerName) {
+      btn.disabled = true;
+      btn.textContent = `🏎️ 운전수: ${meS.volunteerName}`;
+      if (status) status.textContent = `${meS.volunteerName}님이 운전수로 나섰어요 — 응원 부스터로 밀어 줘요!`;
+    } else {
+      btn.disabled = false;
+      btn.textContent = '🙋 내가 운전할래!';
+      if (status) status.textContent = '운전수를 안 정하면 출발할 때 랜덤 자동 배정돼요!';
+    }
+  }
+
+  function kartRunView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    const isDriver = !!meS.isDriver;
+    const inRace = !!meS.inRace;
+    const team = meS.team && meS.team.name ? meS.team : null;
+    const items = (s.items || []).map((it) => `<div class="pkr-item pkr-item-${it.kind}" data-item="${esc(it.id)}" style="left:${(16.7 + it.lane * 33.3).toFixed(1)}%;bottom:${(6 + Math.max(0, Math.min(1000, it.dist)) / 1000 * 82).toFixed(1)}%">${it.kind === 'boost' ? '⚡' : '🚧'}</div>`).join('');
+    const lane = Number.isFinite(meS.lane) ? meS.lane : 1;
+    const pct = Math.max(0, Math.min(100, Number(meS.progressPct) || 0));
+    const kColor = (team && team.color) || '#ffd166';
+    const track = `<div class="pkr-track" id="pkrTrack">
+        <div class="pkr-lane-bg l0"></div><div class="pkr-lane-bg l1"></div><div class="pkr-lane-bg l2"></div>
+        <div class="pkr-finish">🏁</div>
+        ${items}
+        <div class="pkr-kart ${isDriver ? 'mine' : 'team'}" id="pkrKart" style="left:${(16.7 + lane * 33.3).toFixed(1)}%;bottom:${(6 + pct * 0.82).toFixed(1)}%;--kc:${esc(kColor)}">🏎️</div>
+      </div>`;
+    const head = `<div class="pkr-head">
+        <span class="pkr-title">🏎️ ${esc(meS.name || '카트 레이스')}</span>
+        <span class="pkr-rank" id="pkrRank">${meS.rankNow ? meS.rankNow + '위' : '-'}</span>
+      </div>
+      <div class="pkr-timerbar"><div id="pkrTimerFill"></div></div>
+      <div class="pkr-progress"><b id="pkrPct">${Math.round(pct)}</b>% 달리는 중 · 남은 <b id="pkrTimer">--</b>초</div>`;
+    if (!inRace) {
+      return `<div class="p-stage-view p-kartrace">
+        ${head}
+        <div class="pkr-spectate">이번 레이스는 관전!<br>무대 전광판에서 질주를 지켜봐요 🏁</div>
+      </div>`;
+    }
+    if (isDriver) {
+      return `<div class="p-stage-view p-kartrace pkr-driver">
+        ${head}
+        ${track}
+        <div class="pkr-controls">
+          <button class="pkr-move left" id="pkrLeft" type="button"><span>◀</span>왼쪽</button>
+          <button class="pkr-move right" id="pkrRight" type="button">오른쪽<span>▶</span></button>
+        </div>
+        <div class="pkr-hint">📱 가로로 돌려도 OK · ⚡ 먹고 🚧 피하기!</div>
+      </div>`;
+    }
+    const teamTxt = team ? `<span class="pkr-team-badge" style="background:${esc(team.color)};color:${esc(team.textColor)}">${esc(team.name)}</span> ` : '';
+    return `<div class="p-stage-view p-kartrace pkr-cheer">
+        ${head}
+        <div class="pkr-driver-line">${teamTxt}운전수 <b>${esc(meS.driverName || '-')}</b> 🏎️</div>
+        ${track}
+        <div class="pkr-gauge-wrap">
+          <div class="pkr-gauge"><div class="pkr-gauge-fill" id="pkrGaugeFill" style="width:${Math.max(0, Math.min(100, Number(meS.cheerGauge) || 0))}%"></div></div>
+          <div class="pkr-gauge-label">🔥 응원 게이지 <b id="pkrGaugePct">${Math.round(Number(meS.cheerGauge) || 0)}</b>% <small>100% 면 자동 부스트!</small></div>
+        </div>
+        <button class="pkr-cheer-btn" id="pkrCheer" type="button"><span>🔥</span> 응원 부스터! <small id="pkrCheers">${meS.cheers || 0}</small></button>
+        <div class="pkr-hint">연타해서 우리 팀 카트를 밀어 줘요!</div>
+      </div>`;
+  }
+
+  function bindKartRun(g) {
+    if (g.status !== 'running') return;
+    const meS = g.me || {};
+    if (meS.isDriver) {
+      const fire = (dir) => {
+        if (!state || !state.game || state.game.status !== 'running') return;
+        socket.emit('player:input', { type: 'move', dir }, (res) => {
+          if (res && res.ok === false && res.error !== 'too_fast' && res.message) toast(res.message);
+        });
+        if (navigator.vibrate) { try { navigator.vibrate(12); } catch (err) { /* ignore */ } }
+      };
+      const lb = $('pkrLeft'), rb = $('pkrRight');
+      if (lb) lb.addEventListener('pointerdown', (e) => { e.preventDefault(); lb.classList.remove('pop'); void lb.offsetWidth; lb.classList.add('pop'); fire(-1); });
+      if (rb) rb.addEventListener('pointerdown', (e) => { e.preventDefault(); rb.classList.remove('pop'); void rb.offsetWidth; rb.classList.add('pop'); fire(1); });
+    } else if (meS.inRace) {
+      const btn = $('pkrCheer');
+      if (!btn) return;
+      let lastSend = 0;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        if (!state || !state.game || state.game.status !== 'running') return;
+        const now = performance.now();
+        if (now - lastSend < 110) return;
+        lastSend = now;
+        if (navigator.vibrate) { try { navigator.vibrate(12); } catch (err) { /* ignore */ } }
+        btn.classList.remove('pop'); void btn.offsetWidth; btn.classList.add('pop');
+        socket.emit('player:input', { type: 'cheer' }, (res) => {
+          if (res && res.ok) {
+            setText('pkrCheers', res.cheers ?? 0);
+            setText('pkrGaugePct', res.gauge ?? 0);
+            const fill = $('pkrGaugeFill');
+            if (fill) fill.style.width = Math.max(0, Math.min(100, res.gauge ?? 0)) + '%';
+            if (res.boosted) {
+              toast('🔥 응원 부스트 발동!');
+              if (navigator.vibrate) { try { navigator.vibrate([20, 30, 40]); } catch (err) { /* ignore */ } }
+            }
+          } else if (res && res.error !== 'too_fast' && res.message) {
+            toast(res.message);
+          }
+        });
+      });
+    }
+  }
+
+  function kartDoneView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+    const winners = s.winners || [];
+    const chips = winners.map((w) => `<span class="plw-chip">${medals[w.rank] || w.rank + '위'} ${esc(w.name)}${w.isTeam ? ` (${esc(w.driverName)})` : ''} +${w.points}</span>`).join('');
+    if (meS.won) {
+      const pts = meS.points || 0;
+      const rk = meS.rank || 1;
+      const teamName = meS.team && meS.team.name ? `${esc(meS.team.name)} ` : '';
+      return `<div class="p-stage-view p-center p-kartrace-won">
+        <div class="pkrw-crown">🎉</div>
+        <div class="pkrw-title">${meS.isTeam ? `${teamName}${rk}등 골인!` : `${rk}등 골인!`}</div>
+        <div class="pkrw-medal">${medals[rk] || rk + '위'} ${meS.isTeam ? `운전수 ${esc(meS.driverName || '')}` : ''}</div>
+        <div class="pkrw-points">+${pts}점</div>
+        <div class="p-sub">${meS.isTeam && !meS.isDriver
+          ? `${esc(meS.driverName || '운전수')}님이 운전한 우리 팀이 ${rk}등! 팀 점수 +${pts}점 🎉`
+          : '축하합니다! 무대 포디움에서 이름을 확인하세요!'}</div>
+      </div>`;
+    }
+    const my = meS.rank ? `${meS.rank}위로 골인!` : '레이스 끝!';
+    return `<div class="p-stage-view p-center p-kartrace">
+      <div class="p-emoji">🏎️</div>
+      <div class="p-title">${esc(my)}</div>
+      <div class="p-sub">${meS.isDriver ? `🚧 ${meS.hits || 0}회 충돌 · ⚡ ${meS.boosts || 0}회 부스트` : '다음 레이스에서 꼭 포디움에! 💪'}<br>${chips || '결과 없음'}</div>
+    </div>`;
+  }
+
+  /* ---- ❄️ 눈싸움 ---- */
+  function snowballView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    if (g.status === 'running') {
+      return `<div class="p-stage-view p-snowball">
+        <div class="psb-head"><span class="psb-title">❄️ 눈싸움</span><span class="psb-timer"><b id="psbTimer">${Number(s.duration || 20).toFixed(1)}</b>초</span></div>
+        <div class="psb-timerbar"><div id="psbTimerFill"></div></div>
+        <div class="psb-stats">
+          <span>🎯 명중 <b id="psbHits">${meS.hits || 0}</b></span>
+          <span>⚡ 슈퍼 <b id="psbSuperHits">${meS.superHits || 0}</b></span>
+          <span>❄️ 던짐 <b id="psbThrows">${meS.throws || 0}</b></span>
+          <span>점수 <b id="psbScore">${meS.points || 0}</b></span>
+        </div>
+        <div class="psb-gauge-wrap">
+          <div class="psb-gauge blue" id="psbGauge">
+            <div class="psb-zone" style="left:${s.goldMin || 65}%;width:${(s.goldMax || 90) - (s.goldMin || 65)}%"><span>GOLD</span></div>
+            <div class="psb-fill" id="psbFill"></div>
+          </div>
+          <div class="psb-gauge-ticks"><span>0%</span><span>파워 게이지</span><span>100%</span></div>
+          <div class="psb-gauge-label"><b id="psbPct">0%</b> <span id="psbState">꾹 누르고 있으면 파워가 차요!</span></div>
+        </div>
+        <button class="psb-throw" id="psbThrow" type="button">
+          <span class="psb-throw-emoji">❄️</span>
+          <span class="psb-throw-label">꾹~ 충전 후 떼기!</span>
+          <small>골든존(${Math.round(s.goldMin || 65)}~${Math.round(s.goldMax || 90)}%)에서 떼면 ⚡ 슈퍼 눈덩이!</small>
+        </button>
+        <div class="psb-feedback" id="psbFeedback"></div>
+        <div class="psb-hint">너무 짧거나 너무 길게(과충전) 쥐면 약해져요! · 내 순위 <b id="psbRank">${meS.rankNow ?? '-'}</b>위</div>
+      </div>`;
+    }
+    if (g.status === 'done' || g.status === 'result') {
+      if (meS.won) {
+        const wt = s.winnerTeam;
+        return `<div class="p-stage-view p-center p-snowball-won">
+          <div class="psbw-emoji">❄️🏆</div>
+          <div class="psbw-title">${wt && s.mode === 'team' ? `${esc(wt.name)} 우승! 🎉` : '눈싸움 1위! 🎉'}</div>
+          <div class="psbw-points">${meS.points || 0}점 · ${meS.hits || 0}명중</div>
+          <div class="p-sub">슈퍼 눈덩이 ${meS.superHits || 0}번 명중! 축하합니다!</div>
+        </div>`;
+      }
+      const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+      const chips = (s.results || []).slice(0, 3).map((r) => `<span class="plw-chip">${medals[r.rank] || r.rank + '위'} ${esc(r.nickname)} ${r.points}점</span>`).join('');
+      return `<div class="p-stage-view p-center p-snowball">
+        <div class="p-emoji">❄️</div>
+        <div class="p-title">${meS.rank ? `${meS.rank}위! ${meS.points || 0}점` : '눈싸움 끝!'}</div>
+        <div class="p-sub">명중 ${meS.hits || 0} · 슈퍼 ${meS.superHits || 0} · 던짐 ${meS.throws || 0}<br>${chips || '아무도 맞히지 못했어요 😅'}</div>
+      </div>`;
+    }
+    return waitingSkeleton(g);
+  }
+
+  function bindSnowball(g) {
+    const btn = $('psbThrow');
+    if (!btn || g.status !== 'running') return;
+    let downAt = 0;
+    let raf = null;
+    let active = false;
+    let goldVib = false;
+    const fb = $('psbFeedback');
+
+    function paint() {
+      if (!active) return;
+      const pct = Math.min(150, Math.max(0, (performance.now() - downAt) / 1500 * 100));
+      const fill = $('psbFill');
+      const gauge = $('psbGauge');
+      const pctEl = $('psbPct');
+      const stateEl = $('psbState');
+      if (fill) fill.style.width = Math.min(100, pct) + '%';
+      if (gauge) {
+        gauge.classList.remove('blue', 'sky', 'gold', 'red');
+        gauge.classList.add(pct < 13 ? 'blue' : (pct < 65 ? 'sky' : (pct <= 90 ? 'gold' : 'red')));
+      }
+      if (pctEl) pctEl.textContent = Math.round(pct) + '%';
+      if (stateEl) {
+        stateEl.textContent = pct < 13 ? '너무 약해요! 좀 더 눌러요'
+          : (pct < 65 ? '계속 충전 중...'
+            : (pct <= 90 ? '⚡ 골든존! 지금 떼면 슈퍼!' : (pct <= 100 ? '과충전! 빨리 떼세요!' : '💦 뭉개지려 해요!!')));
+      }
+      if (pct >= 65 && !goldVib) {
+        goldVib = true;
+        if (navigator.vibrate) { try { navigator.vibrate(30); } catch (err) { /* ignore */ } }
+      }
+      if (performance.now() - downAt < 2100) raf = requestAnimationFrame(paint);
+    }
+
+    function release() {
+      if (!active) return;
+      active = false;
+      if (raf) { cancelAnimationFrame(raf); raf = null; }
+      const chargeMs = Math.min(2000, Math.max(0, Math.round(performance.now() - downAt)));
+      btn.classList.remove('charging');
+      const fill = $('psbFill');
+      const gauge = $('psbGauge');
+      const pctEl = $('psbPct');
+      const stateEl = $('psbState');
+      if (fill) fill.style.width = '0%';
+      if (gauge) { gauge.classList.remove('sky', 'gold', 'red'); gauge.classList.add('blue'); }
+      if (pctEl) pctEl.textContent = '0%';
+      if (stateEl) stateEl.textContent = '던지는 중...';
+      if (navigator.vibrate) { try { navigator.vibrate(25); } catch (err) { /* ignore */ } }
+      if (!state || !state.game || state.game.id !== 'snowball_fight' || state.game.status !== 'running') return;
+      socket.emit('player:input', { type: 'throw', chargeMs }, (res) => {
+        const f = $('psbFeedback');
+        if (res && res.ok) {
+          if (stateEl) stateEl.textContent = '꾹 누르고 있으면 파워가 차요!';
+          if (f) {
+            f.className = 'psb-feedback';
+            void f.offsetWidth;
+            if (res.kind === 'crumble') {
+              f.textContent = '💦 손에서 뭉개졌어요! (너무 오래 눌렀어요)';
+              f.classList.add('fb-ng', 'show');
+            } else if (res.kind === 'super' && res.hit) {
+              f.textContent = `⚡ 슈퍼 눈덩이 명중! +${res.points}점`;
+              f.classList.add('fb-super', 'show');
+              showGain(res.points);
+            } else if (res.hit) {
+              f.textContent = `❄️ 명중! +${res.points}점` + (res.kind === 'weak' ? ' (약한 눈덩이)' : '');
+              f.classList.add('fb-hit', 'show');
+              showGain(res.points);
+            } else {
+              f.textContent = `❄️ 빗나갔어요! ${res.targetNickname ? '→ ' + res.targetNickname : ''}` + (res.kind === 'weak' ? ' (약한 눈덩이)' : '');
+              f.classList.add('fb-miss', 'show');
+            }
+          }
+          setText('psbHits', res.hits ?? 0);
+          setText('psbSuperHits', res.superHits ?? 0);
+          setText('psbThrows', res.throws ?? 0);
+          setText('psbScore', res.points_total ?? 0);
+        } else if (res && res.error === 'too_fast') {
+          if (stateEl) stateEl.textContent = '조금만 천천히 던져요!';
+        } else if (res && res.message) {
+          toast(res.message);
+        }
+      });
+    }
+
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (active) return;
+      if (!state || !state.game || state.game.status !== 'running') return;
+      active = true;
+      goldVib = false;
+      downAt = performance.now();
+      try { btn.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      btn.classList.add('charging');
+      if (fb) fb.classList.remove('show');
+      if (navigator.vibrate) { try { navigator.vibrate(10); } catch (err) { /* ignore */ } }
+      paint();
+    });
+    btn.addEventListener('pointerup', (e) => { e.preventDefault(); release(); });
+    btn.addEventListener('pointercancel', () => { release(); });
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
   /* ---- Generic plugin game ---- */
   function genericView(g) {
     return `<div class="p-stage-view p-generic">
@@ -1320,7 +1677,10 @@
     const s = g.state || {};
     const meS = g.me || {};
 
-    if (g.status === 'idle') return;
+    if (g.status === 'idle') {
+      if (g.id === 'kart_race') updateKartIdle(g);
+      return;
+    }
 
     if (g.id === 'tap_rush') {
       if (g.status === 'running') {
@@ -1396,6 +1756,36 @@
       tickPlayTimers();
       return;
     }
+    if (g.id === 'kart_race') {
+      if (g.status === 'idle') { updateKartIdle(g); return; }
+      if (g.status === 'running') {
+        setText('pkrRank', meS.rankNow ? meS.rankNow + '위' : '-');
+        const pct = Math.max(0, Math.min(100, Number(meS.progressPct) || 0));
+        setText('pkrPct', Math.round(pct));
+        const kart = $('pkrKart');
+        if (kart) {
+          if (Number.isFinite(meS.lane)) kart.style.left = (16.7 + meS.lane * 33.3).toFixed(1) + '%';
+          kart.style.bottom = (6 + pct * 0.84).toFixed(1) + '%';
+        }
+        setText('pkrGaugePct', Math.round(Number(meS.cheerGauge) || 0));
+        const gf = $('pkrGaugeFill');
+        if (gf) gf.style.width = Math.max(0, Math.min(100, Number(meS.cheerGauge) || 0)) + '%';
+        setText('pkrCheers', meS.cheers || 0);
+        tickPlayTimers();
+      }
+      return;
+    }
+    if (g.id === 'snowball_fight') {
+      if (g.status === 'running') {
+        setText('psbHits', meS.hits || 0);
+        setText('psbSuperHits', meS.superHits || 0);
+        setText('psbThrows', meS.throws || 0);
+        setText('psbScore', meS.points || 0);
+        setText('psbRank', meS.rankNow ?? '-');
+        tickPlayTimers();
+      }
+      return;
+    }
     updateGenericView(g);
   }
 
@@ -1467,6 +1857,31 @@
       const t = $('pcpTimer');
       if (t) t.textContent = (remain / 1000).toFixed(1);
       if (puppyMicState !== 'on' && puppyLevel > 0) puppySetMeter(puppyLevel - 4);
+    } else if (g.id === 'kart_race' && g.status === 'running') {
+      const remain = Math.max(0, (s.endsAt || now) - now);
+      setText('pkrTimer', (remain / 1000).toFixed(1));
+      const f = $('pkrTimerFill');
+      if (f) {
+        const total = s.raceLimitMs || 24000;
+        f.style.width = Math.max(0, Math.min(100, remain / total * 100)) + '%';
+        f.classList.toggle('warn', remain < 4000);
+      }
+      const meS = g.me || {};
+      const pct = Math.max(0, Math.min(100, Number(meS.progressPct) || 0));
+      const kart = $('pkrKart');
+      if (kart) {
+        if (Number.isFinite(meS.lane)) kart.style.left = (16.7 + meS.lane * 33.3).toFixed(1) + '%';
+        kart.style.bottom = (6 + pct * 0.84).toFixed(1) + '%';
+      }
+    } else if (g.id === 'snowball_fight' && g.status === 'running') {
+      const remain = Math.max(0, (s.endsAt || now) - now);
+      const t = $('psbTimer');
+      if (t) t.textContent = (remain / 1000).toFixed(1);
+      const f = $('psbTimerFill');
+      if (f) {
+        f.style.width = Math.max(0, Math.min(100, remain / ((s.duration || 20) * 1000) * 100)) + '%';
+        f.classList.toggle('warn', remain < 5000);
+      }
     }
   }
 

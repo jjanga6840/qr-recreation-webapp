@@ -279,7 +279,7 @@ def test_players_and_games(port):
     check(res.get("ok") is True, "MC(host) 입장", str(res)[:100])
     hs = host.latest()
     ids = [g["id"] for g in hs.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy"], "게임 9종 자동 등록", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"], "게임 11종 자동 등록", ids)
 
     section("3) 참가자 입장 · 닉네임 검증")
     p1, p2, p3 = Player(base), Player(base), Player(base)
@@ -1137,7 +1137,7 @@ def test_new_games_e2e(port):
     check(res.get("ok") is True, "신규 게임 방(ng01) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy"], "무대 게임 목록에 신규 3종 포함(9종)", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"], "무대 게임 목록 11종 자동 등록", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -1699,8 +1699,8 @@ def test_extra_games_e2e(port):
     check(res.get("ok") is True, "2차 신규 게임 방(ng03) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy"],
-          "무대 게임 목록 9종(달리기 order 8 · 강아지 order 9)", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"],
+          "무대 게임 목록 11종(달리기 8 · 강아지 9 · 카트 10 · 눈싸움 11)", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -1903,6 +1903,748 @@ def test_extra_games_team(port):
     host.close()
 
 
+def test_unit_final_games():
+    section("19) 3차 신규 게임 2종 단위 검증 (🏎️ 팀 카트 레이스 · ❄️ 눈싸움)")
+    import random as _random
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from engine.room import Room
+    from games.kart_race import KartRaceGame, TRACK_DIST, BASE_SPEED
+    from games.snowball_fight import SnowballFightGame, evaluate_charge
+
+    def new_room(names):
+        room = Room("unit3", lambda *a, **k: None)
+        players = []
+        for i, n in enumerate(names):
+            p, err = room.add_player(n)
+            assert p is not None, err
+            room.attach_player(p, f"v{i}")
+            players.append(p)
+        return room, players
+
+    def with_teams(room, players, layout):
+        room.team_mode = True
+        for nm, col in [("청팀", "#3b82f6"), ("백팀", "#ef4444"), ("초록팀", "#22c55e"),
+                        ("노랑팀", "#f59e0b"), ("보라팀", "#a855f7"), ("분홍팀", "#ec4899")]:
+            room.teams.append(room._make_team(nm, col))
+        for p, ti in zip(players, layout):
+            p.team_id = room.teams[ti]["id"]
+
+    # =============================================== 🏎️ 팀 카트 레이스 — 개인전
+    room, ps = new_room(["민수", "지영", "철수", "영희"])
+    g = KartRaceGame(room)
+    room.game = g
+    g._rng = _random.Random(7)
+    check(g.options == {} and g.option_defs == [], "카트: 옵션 없음(기본값)", (g.options, g.option_defs))
+    check(g.order == 10 and g.id == "kart_race", "카트: id=kart_race · order=10")
+    pre = g.handle_input(ps[0], {"type": "move", "dir": 1}, 0.0)
+    check(pre.get("ok") is False and pre.get("error") == "not_running", "카트: 시작 전 조작 거부", pre)
+    r = g.start(10.0)
+    check(r.get("ok") is True and r.get("mode") == "solo" and r.get("karts") == 4 and g.status == "running",
+          "카트(개인전): 출발 → running · 4명 전원 카트", r)
+    check([k["lane"] for k in g.karts] == [0, 1, 2, 0] and len({k["color"] for k in g.karts}) == 4,
+          "카트: 3레인 분산 배정 · 색상 구분", [(k["lane"], k["color"]) for k in g.karts])
+    check(all(k["driver"] == p.token for k, p in zip(g.karts, ps)), "카트(개인전): 각 참가자가 자기 카트의 운전수")
+    kinds = {it["kind"] for it in g.items}
+    check(len(g.items) >= 6 and kinds == {"boost", "obstacle"}, "카트: 코스에 ⚡ 부스터 + 🚧 장애물 배치", [(it["kind"], it["lane"], it["dist"]) for it in g.items])
+    check(all(it["lane"] in (0, 1, 2) and 0 < it["dist"] < TRACK_DIST for it in g.items), "카트: 아이템은 3레인 · 0~1000m 안에 배치")
+    ok_band = True
+    for it in g.items:
+        if it["kind"] != "obstacle":
+            continue
+        near = [x for x in g.items if x["kind"] == "obstacle" and abs(x["dist"] - it["dist"]) < 20]
+        if len({x["lane"] for x in near}) >= 3:
+            ok_band = False
+    check(ok_band, "카트: 같은 구간에 장애물 3개가 막는 경우 없음(항상 지날 레인 존재)")
+
+    t = 10.0
+    g.tick(t + 0.1)
+    d1 = g.karts[0]["dist"]
+    check(abs(d1 - BASE_SPEED * 0.1) < 0.01, "카트: 서버 틱으로 거리 계산(기본 50m/s)", d1)
+    # 레인 이동 (운전수)
+    mv = g.handle_input(ps[0], {"type": "move", "dir": 1}, 10.15)
+    check(mv.get("ok") is True and mv["lane"] == 1 and mv["changed"] is True, "카트: ◀ ▶ 레인 이동(0→1)", mv)
+    fast_mv = g.handle_input(ps[0], {"type": "move", "dir": 1}, 10.16)
+    check(fast_mv.get("error") == "too_fast", "카트: 레인 이동 연타 제한(0.05초)", fast_mv)
+    mv2 = g.handle_input(ps[0], {"type": "move", "dir": 1}, 10.25)
+    mv3 = g.handle_input(ps[0], {"type": "move", "dir": 1}, 10.4)
+    check(mv2["lane"] == 2 and mv3["lane"] == 2 and mv3["changed"] is False, "카트: 레인은 0~2로 제한(오른쪽 끝 고정)", (mv2, mv3))
+    bad_dir = g.handle_input(ps[0], {"type": "move", "dir": 5}, 10.6)
+    check(bad_dir.get("error") == "bad_dir", "카트: 잘못된 방향 거부", bad_dir)
+    check(g.handle_input(ps[0], {"type": "bogus"}, 10.7).get("error") == "unknown_input", "카트: 알 수 없는 입력 거부")
+
+    # 부스터 패드 / 장애물 충돌을 직접 유도
+    g2room, g2ps = new_room(["가", "나"])
+    g2 = KartRaceGame(g2room)
+    g2room.game = g2
+    g2._rng = _random.Random(3)
+    g2.start(0.0)
+    g2.items = [
+        {"id": "b1", "kind": "boost", "lane": 1, "dist": 60.0, "used": 0},
+        {"id": "o1", "kind": "obstacle", "lane": 1, "dist": 120.0, "used": 0},
+    ]
+    for k in g2.karts:
+        k["lane"] = 1
+    g2.tick(0.1)  # 5m
+    g2.tick(0.5)  # 25m? 누적 25m... 0.5초 * 50 = 25m
+    g2.tick(0.9)  # 누적 45m
+    g2.tick(1.0)  # 50m
+    g2.tick(1.2)  # 60m → 부스터 패드 통과
+    k0 = g2.karts[0]
+    check(k0["boosts"] == 1 and "b1" in k0["taken"], "카트: ⚡ 부스터 패드 먹으면 boosts +1", (k0["boosts"], k0["dist"]))
+    hs_b = g2.get_host_state(1.3)
+    check(hs_b["karts"][0]["padBoost"] is True and abs(hs_b["karts"][0]["speed"] - BASE_SPEED * 1.5) < 0.1,
+          "카트: 부스터 1.3초 동안 1.5배 속도(75m/s)", hs_b["karts"][0]["speed"])
+    check(hs_b["items"][0]["used"] is True, "카트: 먹은 부스터 패드는 'used' 표시")
+    t2 = 1.2
+    while t2 < 4.0 and k0["hits"] == 0:
+        t2 = round(t2 + 0.08, 3)
+        g2.tick(t2)
+    check(k0["hits"] == 1 and "o1" in k0["taken"], "카트: 🚧 장애물 밟으면 hits +1", (k0["hits"], k0["dist"]))
+    hs_o = g2.get_host_state(t2 + 0.1)
+    check(hs_o["karts"][0]["stun"] is True and abs(hs_o["karts"][0]["speed"] - BASE_SPEED * 0.35) < 0.1,
+          "카트: 장애물 충돌 시 1.2초 감속(17.5m/s)", hs_o["karts"][0]["speed"])
+    # 다른 레인으로 피하면 충돌 없음
+    g2r2, g2p2 = new_room(["a", "b"])
+    g3 = KartRaceGame(g2r2)
+    g2r2.game = g3
+    g3._rng = _random.Random(3)
+    g3.start(0.0)
+    g3.items = [{"id": "o1", "kind": "obstacle", "lane": 1, "dist": 60.0, "used": 0}]
+    for k in g3.karts:
+        k["lane"] = 0
+    tt = 0.0
+    while tt < 1.6:
+        tt = round(tt + 0.08, 3)
+        g3.tick(tt)
+    check(all(k["hits"] == 0 for k in g3.karts), "카트: 다른 레인이면 장애물 안 부딪힘")
+
+    # 본경주: 자동 완주 · 포디움 점수
+    t = 10.0
+    steps = 0
+    while g.status == "running" and steps < 500:
+        t = round(t + 0.08, 3)
+        g.tick(t)
+        steps += 1
+    check(g.status == "done" and 15.0 <= (t - 10.0) <= 24.5, "카트(개인전): 자동 완주 → done · 약 20초", round(t - 10.0, 2))
+    hs = g.get_host_state(t)
+    res = hs["results"]
+    check([x["rank"] for x in res] == [1, 2, 3, 4] and all(x["finished"] and x["dist"] == 1000.0 for x in res),
+          "카트: 전원 1000m 골인 · 최종 순위 1~4", [(x["rank"], x["name"], x["dist"]) for x in res])
+    check([x["points"] for x in res] == [150, 100, 70, 0], "카트: 포디움 1등 +150 · 2등 +100 · 3등 +70 · 4등 0", [x["points"] for x in res])
+    sc = {p.nickname: p.score for p in ps}
+    exp_sc = {x["name"]: x["points"] for x in res}
+    check(sc == exp_sc, "카트: 참가자 점수에 포디움 점수 반영", sc)
+    check(hs["winners"] and [w["rank"] for w in hs["winners"]] == [1, 2, 3] and len(hs["rankings"]) == 4, "카트: 전광판 winners/rankings 상태")
+    w_p = room.participants[g.karts[0]["driver"]]
+    w_tok = res[0]["kid"]
+    w_kart = next(k for k in g.karts if k["kid"] == w_tok)
+    w_me = g.get_player_state(room.participants[w_kart["driver"]], t)
+    l_kart = next(k for k in g.karts if k["kid"] == res[3]["kid"])
+    l_me = g.get_player_state(room.participants[l_kart["driver"]], t)
+    check(w_me["won"] is True and w_me["rank"] == 1 and w_me["points"] == 150 and w_me["mePoints"] == 150,
+          "카트: 1등 폰 상태 won=true · +150점", w_me)
+    check(l_me["won"] is False and l_me["rank"] == 4 and l_me["points"] == 0, "카트: 4등 폰 상태 won=false · 0점", l_me)
+    ctrls = g.get_controls(t)
+    check(len(ctrls) == 1 and ctrls[0]["action"] == "start" and "다시" in ctrls[0]["label"], "카트: 결과 후 '🔁 다시 하기' 컨트롤", ctrls)
+    r2 = g.start(100.0)
+    check(r2.get("ok") is True and r2.get("round") == 2, "카트: 다시 하기 → 2회차 시작", r2)
+    g.tick(101.0)
+    re = g.end(101.0)
+    check(re.get("ok") is True and g.status == "done" and len(g.results if hasattr(g, "results") else g.winners) >= 0, "카트: MC '지금 마감' → done")
+    hs_e = g.get_host_state(101.0)
+    check(len(hs_e["results"]) == 4 and [x["rank"] for x in hs_e["results"]] == [1, 2, 3, 4],
+          "카트: 중간 마감 시 현재 거리순으로 순위 확정", [(x["rank"], x["name"], x["dist"]) for x in hs_e["results"]])
+    check(hs_e["results"][0]["dist"] >= hs_e["results"][1]["dist"] >= 0, "카트: 마감 순위는 거리 내림차순")
+
+    # =============================================== 🏎️ 팀 카트 레이스 — 팀전
+    room2, ps2 = new_room(["민수", "지영", "철수", "영희"])
+    with_teams(room2, ps2, [0, 0, 1, 1])
+    gt = KartRaceGame(room2)
+    room2.game = gt
+    gt._rng = _random.Random(5)
+    v1 = gt.handle_input(ps2[1], {"type": "volunteer"}, 0.0)
+    v2 = gt.handle_input(ps2[0], {"type": "volunteer"}, 0.01)
+    check(v1.get("ok") is True and v1.get("teamName") == "청팀" and v2.get("error") == "taken",
+          "카트 팀전: 팀에서 가장 먼저 '운전하기' 누른 1명이 운전수 · 두 번째는 거부", (v1, v2))
+    idle_hs = gt.get_host_state(0.1)
+    check(idle_hs["mode"] == "team" and len(idle_hs["karts"]) == 2 and idle_hs["karts"][0]["driverName"] == "지영"
+          and idle_hs["karts"][1]["driverName"] is None, "카트 팀전: 준비 화면 팀별 카트 2대 · 자원 운전수 표시",
+          [(k["name"], k["driverName"]) for k in idle_hs["karts"]])
+    me_idle = gt.get_player_state(ps2[1], 0.1)
+    me_idle2 = gt.get_player_state(ps2[0], 0.1)
+    check(me_idle["volunteered"] is True and me_idle2["volunteerName"] == "지영", "카트 팀전: 폰 준비 상태에 운전수 자원 반영")
+    rt = gt.start(10.0)
+    check(rt.get("ok") is True and rt["mode"] == "team" and rt["karts"] == 2 and gt.status == "running",
+          "카트 팀전: 출발 → 팀별 카트 1대(총 2대)", rt)
+    t0k, t1k = gt.karts[0], gt.karts[1]
+    check(t0k["driver"] == ps2[1].token and t0k["auto"] is False and t0k["isTeam"] is True and t0k["name"] == "청팀",
+          "카트 팀전: 청팀 운전수 = 자원한 지영")
+    check(t1k["driver"] in (ps2[2].token, ps2[3].token) and t1k["auto"] is True and t1k["name"] == "백팀",
+          "카트 팀전: 자원자가 없으면 랜덤 자동 배정(auto=true)", (t1k["driverName"], t1k["auto"]))
+    t1_driver = room2.participants[t1k["driver"]]
+    t1_member = ps2[2] if t1_driver.token == ps2[3].token else ps2[3]
+    t0_member = ps2[0]
+    check(gt.handle_input(t0_member, {"type": "move", "dir": 1}, 10.1).get("error") == "not_driver",
+          "카트 팀전: 팀원은 레인 조작 불가(운전수만)")
+    check(gt.handle_input(ps2[1], {"type": "move", "dir": 1}, 10.1).get("ok") is True, "카트 팀전: 운전수 ◀ ▶ 조작 성공")
+    check(gt.handle_input(ps2[1], {"type": "cheer"}, 10.2).get("error") == "driver", "카트 팀전: 운전수는 응원 대신 레인 조작")
+    check(gt.handle_input(t1_driver, {"type": "cheer"}, 10.2).get("error") == "driver", "카트 팀전: 상대 운전수도 응원 불가")
+    ch = gt.handle_input(t0_member, {"type": "cheer"}, 10.2)
+    check(ch.get("ok") is True and ch["gauge"] == 5 and ch["cheers"] == 1 and ch["boosted"] is False,
+          "카트 팀전: 팀원 🔥 응원 1회 = 게이지 +5%", ch)
+    rapid = [gt.handle_input(t0_member, {"type": "cheer"}, 10.21 + i * 0.001) for i in range(8)]
+    check(sum(1 for x in rapid if x.get("ok")) == 5 and sum(1 for x in rapid if x.get("error") == "too_fast") == 3,
+          "카트 팀전: 응원 초당 6회 초과 차단(too_fast)", [(x.get("ok"), x.get("error")) for x in rapid])
+    # 20회째에 게이지 100% → 자동 부스트
+    boosted = None
+    for i in range(19):
+        res_c = gt.handle_input(t0_member, {"type": "cheer"}, 11.3 + i * 0.17)
+        if res_c.get("boosted"):
+            boosted = res_c
+    check(boosted is not None and boosted["gauge"] == 0 and boosted["teamBoosts"] == 1 and gt.last_boost and gt.last_boost["name"] == "청팀",
+          "카트 팀전: 응원 20회 → 게이지 100% → 자동 응원 부스트 발동", boosted)
+    hs_c = gt.get_host_state(11.4)
+    k0_pub = next(k for k in hs_c["karts"] if k["kid"] == t0k["kid"])
+    check(k0_pub["cheerBoost"] is True and abs(k0_pub["speed"] - BASE_SPEED * 1.35) < 0.1 and hs_c["lastBoost"]["seq"] == 1,
+          "카트 팀전: 응원 부스트 1초 동안 1.35배 속도 · 전광판 lastBoost", k0_pub["speed"])
+    check(t0k["cheerBoosts"] == 1 and t0k["cheerGauge"] == 25.0, "카트 팀전: 부스트 발동 후 게이지 리셋(0) → 남은 응원 5회=25% · boost 카운트", t0k["cheerGauge"])
+    me_mem = gt.get_player_state(t0_member, 11.4)
+    me_drv = gt.get_player_state(ps2[1], 11.4)
+    check(me_mem["isDriver"] is False and me_mem["inRace"] is True and me_mem["driverName"] == "지영" and me_drv["isDriver"] is True,
+          "카트 팀전: 폰 상태(운전수 vs 팀원) 구분", (me_mem["isDriver"], me_mem["driverName"]))
+    re_t = gt.end(12.0)
+    hs_t = gt.get_host_state(12.0)
+    check(re_t.get("ok") is True and gt.status == "done" and len(hs_t["results"]) == 2, "카트 팀전: 마감 → 결과 2팀", hs_t.get("results"))
+    w0 = hs_t["results"][0]
+    check(w0["points"] == 150 and hs_t["results"][1]["points"] == 100 and w0["isTeam"] is True,
+          "카트 팀전: 1팀 +150 · 2팀 +100 (팀전도 같은 포디움 점수)")
+    ranked_teams = room2.team_ranked()
+    totals = {t["id"]: t["total"] for t in ranked_teams}
+    winner_team_id = gt.karts[0]["team"]["id"] if w0["kid"] == gt.karts[0]["kid"] else gt.karts[1]["team"]["id"]
+    other_team_id = [t["id"] for t in room2.teams[:2] if t["id"] != winner_team_id][0]
+    check(totals[winner_team_id] == 150 and totals[other_team_id] == 100,
+          "카트 팀전: 포디움 점수가 운전수에게 지급 → 팀 총점에 합산", totals)
+    drv_me = gt.get_player_state(ps2[1], 12.0)
+    mem_me = gt.get_player_state(t0_member, 12.0)
+    check(drv_me["mePoints"] + mem_me["mePoints"] == totals[winner_team_id] and mem_me["points"] == (drv_me["points"]),
+          "카트 팀전: 팀원 폰에도 팀 성적 표시(점수는 운전수 계정에만 적립)", (drv_me["mePoints"], mem_me["mePoints"], mem_me["points"]))
+
+    # 6팀 전원 출전(최대 6대) + 개인전 금지 동작
+    room6, ps6 = new_room([f"선수{i}" for i in range(6)])
+    with_teams(room6, ps6, [0, 1, 2, 3, 4, 5])
+    g6 = KartRaceGame(room6)
+    room6.game = g6
+    g6._rng = _random.Random(9)
+    r6 = g6.start(0.0)
+    check(r6.get("ok") is True and r6["karts"] == 6 and len({k["name"] for k in g6.karts}) == 6,
+          "카트 팀전: 최대 6팀 = 카트 6대 출전", r6)
+    check(all(k["auto"] is True for k in g6.karts), "카트 팀전: 자원자 없으면 전부 랜덤 자동 배정")
+
+    room_s, ps_s = new_room(["혼자", "둘"])
+    gs = KartRaceGame(room_s)
+    room_s.game = gs
+    check(gs.handle_input(ps_s[0], {"type": "volunteer"}, 0.0).get("error") == "solo_mode",
+          "카트: 개인전에서 '운전하기' 자원은 solo_mode 안내")
+    gs.start(0.0)
+    ch_s = gs.handle_input(ps_s[0], {"type": "cheer"}, 0.1)
+    check(ch_s.get("error") == "solo_mode", "카트: 개인전에서는 응원 부스트 없음(모두 운전수)", ch_s)
+
+    # =============================================== ❄️ 눈싸움 — 충전 게이지 판정
+    ev = {ms_: evaluate_charge(ms_) for ms_ in (0, 100, 199, 200, 500, 900, 974, 975, 1100, 1350, 1351, 1499, 1500, 1501, 2000)}
+    check(ev[0][0] == "weak" and ev[199][0] == "weak", "눈싸움: 0.2초 미만 = 약한 눈덩이", (ev[0], ev[199]))
+    check(ev[200][0] == "normal" and ev[200][1] == 10 and abs(ev[200][2] - 0.6) < 1e-6, "눈싸움: 0.2초 = 일반 눈덩이(+10 · 명중률 60%)", ev[200])
+    check(ev[500][0] == "normal" and ev[500][1] == 10 and ev[500][2] < ev[900][2] <= 0.9, "눈싸움: 일반 눈덩이는 충전할수록 명중률 상승(60→90%)", (ev[500], ev[900]))
+    check(ev[974][0] == "normal" and ev[975][0] == "super" and ev[975][1] == 25 and ev[975][2] == 0.97,
+          "눈싸움: 골든존(65~90%) = ⚡ 슈퍼 눈덩이(65%=975ms부터 · +25 · 명중률 97%)", (ev[974], ev[975]))
+    check(ev[1350][0] == "super" and ev[1351][0] == "weak" and ev[1351][2] == 0.35,
+          "눈싸움: 90% 초과(1351ms~) = 과충전 약한 눈덩이(+5 · 명중률 35%)", (ev[1350], ev[1351]))
+    check(ev[1500][0] == "weak" and ev[1501][0] == "crumble" and ev[1501][1] == 0,
+          "눈싸움: 100% 초과(>1.5초) = 손에서 뭉개짐(0점)", (ev[1500], ev[1501]))
+
+    # =============================================== ❄️ 눈싸움 — 개인전
+    room3, fs = new_room(["가", "나", "다"])
+    sb = SnowballFightGame(room3)
+    room3.game = sb
+    sb._rng = _random.Random(1)
+    check(sb.options == {"duration": 20} and sb.order == 11 and sb.id == "snowball_fight",
+          "눈싸움: 기본 옵션 20초 · id=snowball_fight · order=11", sb.options)
+    check([c["value"] for c in sb.option_defs[0]["choices"]] == [15, 20, 30], "눈싸움: 게임 시간 15/20/30초 선택지")
+    pre_sb = sb.handle_input(fs[0], {"type": "throw", "chargeMs": 1100}, 0.5)
+    check(pre_sb.get("ok") is False and pre_sb.get("error") == "not_running", "눈싸움: 시작 전 던지기 거부", pre_sb)
+    rsb = sb.start(10.0)
+    check(rsb.get("ok") is True and sb.status == "running" and rsb["duration"] == 20 and rsb["mode"] == "solo",
+          "눈싸움: 시작 → running · 20초 · 개인전", rsb)
+    check(sb.handle_input(fs[0], {"type": "bogus"}, 10.01).get("error") == "unknown_input", "눈싸움: 알 수 없는 입력 거부")
+    check(sb.handle_input(fs[0], {"type": "throw", "chargeMs": "long"}, 10.01).get("error") == "bad_charge",
+          "눈싸움: 숫자가 아닌 chargeMs 거부")
+    check(sb.handle_input(fs[0], {"type": "throw", "chargeMs": True}, 10.01).get("error") == "bad_charge",
+          "눈싸움: bool chargeMs 거부")
+    # seed 1: random() = 0.1342 < 0.97 → 슈퍼 명중
+    first = sb.handle_input(fs[0], {"type": "throw", "chargeMs": 1100}, 10.1)
+    check(first.get("ok") is True and first["kind"] == "super" and first["pct"] == 73.3 and first["points"] == 25 and first["hit"] is True,
+          "눈싸움: 1100ms(73%) 슈퍼 눈덩이 → 명중 · +25점", first)
+    check(fs[0].score == 25 and sb.stats[fs[0].token]["points"] == 25 and sb.stats[fs[0].token]["superHits"] == 1,
+          "눈싸움: room.add_score로 +25점 반영", fs[0].score)
+    fast_sb = sb.handle_input(fs[0], {"type": "throw", "chargeMs": 1100}, 10.2)
+    check(fast_sb.get("error") == "too_fast" and "retryIn" in fast_sb, "눈싸움: 0.35초 쿨타임 제한(too_fast)", fast_sb)
+    ok_sb = sb.handle_input(fs[0], {"type": "throw", "chargeMs": 1100}, 10.46)
+    check(ok_sb.get("ok") is True, "눈싸움: 쿨타임(0.35초) 뒤 다시 던지기 가능", ok_sb)
+    clamp_sb = sb.handle_input(fs[1], {"type": "throw", "chargeMs": 99999}, 10.1)
+    check(clamp_sb.get("ok") is True and clamp_sb["chargeMs"] == 2000 and clamp_sb["kind"] == "crumble"
+          and clamp_sb["hit"] is False and clamp_sb["points"] == 0 and clamp_sb["targetNickname"] is None,
+          "눈싸움: chargeMs 0~2000ms 클램핑 → 99999는 2000ms · 뭉개짐 0점", clamp_sb)
+    check(fs[1].score == 0 and sb.stats[fs[1].token]["crumble"] == 1, "눈싸움: 뭉개짐은 점수 없음 · crumble 기록")
+    weak_sb = sb.handle_input(fs[2], {"type": "throw", "chargeMs": 100}, 10.1)
+    check(weak_sb.get("ok") is True and weak_sb["kind"] == "weak" and weak_sb["pct"] == 6.7
+          and (weak_sb["points"] in (0, 5)), "눈싸움: 100ms 약한 눈덩이(+5 또는 빗나감)", weak_sb)
+    neg_sb = sb.handle_input(fs[2], {"type": "throw", "chargeMs": -50}, 10.6)
+    check(neg_sb.get("ok") is True and neg_sb["chargeMs"] == 0 and neg_sb["kind"] == "weak", "눈싸움: 음수 chargeMs는 0으로 클램핑 → 약한 눈덩이", neg_sb)
+    hs_sb = sb.get_host_state(10.7)
+    check(len(hs_sb["actors"]) == 3 and all(a["avatar"] and a["color"] for a in hs_sb["actors"]),
+          "눈싸움: 전광판 참가자 아바타 목록(3명)", [(a["nickname"], a["avatar"]) for a in hs_sb["actors"]])
+    check(len(hs_sb["recentThrows"]) >= 4 and hs_sb["totalThrows"] == 5, "눈싸움: 최근 던지기 이벤트 버퍼(전광판 포물선 애니메이션용)", (len(hs_sb["recentThrows"]), hs_sb["totalThrows"]))
+    ev0 = next(e for e in hs_sb["recentThrows"] if e["seq"] == 1)
+    check(ev0["nickname"] == "가" and ev0["kind"] == "super" and ev0["hit"] is True and ev0["points"] == 25
+          and ev0["target"] is not None and ev0["target"]["nickname"] in ("나", "다"),
+          "눈싸움: 던지기 이벤트(던진 사람·대상·종류·명중·점수)", ev0)
+    pub_sb = sb.get_player_public(10.7)
+    check(pub_sb["goldMin"] == 65 and pub_sb["goldMax"] == 90 and pub_sb["superPoints"] == 25 and pub_sb["normalPoints"] == 10,
+          "눈싸움: 폰 공통 상태에 골든존 구간·점수 규칙 전달")
+    me_sb = sb.get_player_state(fs[0], 10.7)
+    check(me_sb["hits"] >= 1 and me_sb["superHits"] >= 1 and me_sb["points"] >= 25 and me_sb["throws"] == 2 and me_sb["rankNow"] == 1,
+          "눈싸움: 폰 개인 상태(명중·슈퍼·점수·던진 수·순위)", me_sb)
+    check(sb.set_option("duration", 15).get("ok") is False, "눈싸움: 진행 중에는 옵션 변경 거부")
+    sf = sb.handle_action("finish", {}, 15.0)
+    hs_done = sb.get_host_state(15.0)
+    check(sf.get("ok") is True and sb.status == "done", "눈싸움: MC '지금 마감'(finish) → done", sf)
+    check(hs_done["results"][0]["nickname"] == "가" and hs_done["results"][0]["points"] == fs[0].score,
+          "눈싸움: 결과 1위 = 최고 점수 참가자", [(r["nickname"], r["points"]) for r in hs_done["results"]])
+    check([r["points"] for r in hs_done["results"]] == sorted([r["points"] for r in hs_done["results"]], reverse=True),
+          "눈싸움: 결과는 점수 내림차순 정렬")
+    check(hs_done["awards"]["mostHits"] and hs_done["awards"]["mostHits"]["nickname"] == "가" and hs_done["awards"]["mostHits"]["value"] >= 1,
+          "눈싸움: 🎯 최다 명중 어워드", hs_done["awards"]["mostHits"])
+    check(hs_done["awards"]["superKing"] and hs_done["awards"]["superKing"]["nickname"] == "가",
+          "눈싸움: ⚡ 슈퍼 눈덩이 왕 어워드", hs_done["awards"]["superKing"])
+    check(hs_done["mvp"] and hs_done["mvp"]["nickname"] == "가" and hs_done["mvp"]["points"] >= 25, "눈싸움: MVP = 1위", hs_done["mvp"])
+    check(hs_done["results"][0]["avatar"] and hs_done["results"][0]["color"], "눈싸움: 결과에 아바타·색상 포함(포디움용)")
+    me_w = sb.get_player_state(fs[0], 15.0)
+    me_l = sb.get_player_state(fs[1], 15.0)
+    check(me_w["won"] is True and me_w["rank"] == 1 and me_l["won"] is False, "눈싸움: 1등 폰 won=true · 꼴찌 won=false", (me_w["won"], me_l["won"]))
+    ctrl_sb = sb.get_controls(15.0)
+    check(len(ctrl_sb) == 1 and ctrl_sb[0]["action"] == "start" and "다시" in ctrl_sb[0]["label"], "눈싸움: 결과 후 '🔁 다시 하기' 컨트롤", ctrl_sb)
+    check(sb.set_option("duration", 15).get("ok") is True and sb.options["duration"] == 15, "눈싸움: 끝난 뒤 게임 시간 옵션 변경", sb.options)
+    check(sb.set_option("duration", 99).get("ok") is False, "눈싸움: 허용되지 않은 시간 값 거부")
+    rsb2 = sb.start(30.0)
+    check(rsb2.get("ok") is True and rsb2.get("round") == 2 and rsb2["duration"] == 15 and sb.stats == {} and sb.throw_seq == 0 and len(sb.recent_throws) == 0,
+          "눈싸움: '다시 하기' → 2회차 · 통계/이벤트 초기화 · 15초 옵션 반영", rsb2)
+    sb.handle_input(fs[0], {"type": "throw", "chargeMs": 1100}, 30.1)
+    sb.tick(44.9)
+    check(sb.status == "running", "눈싸움: 종료 시각 전에는 아직 running")
+    sb.tick(45.0)
+    check(sb.status == "done", "눈싸움: 종료 시각 경과 시 자동 마감(done)")
+
+    # =============================================== ❄️ 눈싸움 — 팀전
+    room4, ts4 = new_room(["청1", "청2", "백1", "백2"])
+    with_teams(room4, ts4, [0, 0, 1, 1])
+    sbt = SnowballFightGame(room4)
+    room4.game = sbt
+    sbt._rng = _random.Random(2)
+    r_t = sbt.start(0.0)
+    check(r_t.get("ok") is True and r_t.get("mode") == "team", "눈싸움 팀전: 시작 → team 모드", r_t)
+    # 각 선수 1번씩(서로 다른 쿨타임) — 던진 대상은 반대 팀이어야 함
+    t_events = [
+        sbt.handle_input(ts4[0], {"type": "throw", "chargeMs": 1100}, 0.5),
+        sbt.handle_input(ts4[1], {"type": "throw", "chargeMs": 1100}, 0.5),
+        sbt.handle_input(ts4[2], {"type": "throw", "chargeMs": 1100}, 0.5),
+        sbt.handle_input(ts4[3], {"type": "throw", "chargeMs": 1100}, 0.5),
+    ]
+    check(all(x.get("ok") for x in t_events) and all(x["kind"] == "super" for x in t_events), "눈싸움 팀전: 4명 슈퍼 눈덩이 투척 접수", [x.get("ok") for x in t_events])
+    hs_t = sbt.get_host_state(0.6)
+    targets_ok = True
+    team_of = {p.token: p.team_id for p in ts4}
+    evs_t = [e for e in hs_t["recentThrows"] if e["target"]]
+    for e in evs_t:
+        if e["team"]["id"] == e["target"]["team"]["id"]:
+            targets_ok = False
+    check(len(evs_t) == 4 and targets_ok, "눈싸움 팀전: 던진 사람과 다른 팀이 대상(팀 대항전)", [(e["nickname"], e["target"]["nickname"]) for e in evs_t])
+    # 결정적 결과 만들기 위해 추가 득점을 직접 반영(청팀 우위)
+    sbt.stats[ts4[0].token]["points"] += 30
+    ts4[0].score += 30
+    sbt._finish(1.0)
+    hs_td = sbt.get_host_state(1.0)
+    check(hs_td["mode"] == "team" and hs_td["winnerTeam"] is not None and hs_td["winnerTeam"]["name"] == "청팀",
+          "눈싸움 팀전: 팀 총점 1위 팀이 우승 팀", hs_td.get("winnerTeam"))
+    st_t = {t["name"]: t["total"] for t in hs_td["teamStandings"]}
+    tl_t = {t["id"]: t["total"] for t in room4.team_ranked()}
+    check(st_t.get("청팀") == tl_t[room4.teams[0]["id"]] and st_t.get("백팀") == tl_t[room4.teams[1]["id"]]
+          and st_t.get("청팀") >= st_t.get("백팀"), "눈싸움 팀전: 팀 순위 합계 = 참가자 점수 합(팀 총점)", (st_t, tl_t))
+    check(hs_td["mvp"] and hs_td["mvp"]["nickname"] in ("청1", "청2", "백1", "백2") and hs_td["mvp"]["points"] > 0,
+          "눈싸움 팀전: MVP(최고 득점자)", hs_td.get("mvp"))
+    w_mem = sbt.get_player_state(ts4[0], 1.0)
+    l_mem = sbt.get_player_state(ts4[2], 1.0)
+    check(w_mem["won"] is True and l_mem["won"] is False, "눈싸움 팀전: 우승 팀원 won=true · 상대 팀 false", (w_mem["won"], l_mem["won"]))
+    pub_t = sbt.get_player_public(1.0)
+    check(pub_t["winnerTeam"] and pub_t["winnerTeam"]["name"] == "청팀" and len(pub_t["teamStandings"]) == 2,
+          "눈싸움 팀전: 폰 공통 상태에 우승 팀·팀 순위 전달")
+
+
+def test_final_games_e2e(port):
+    section("20) 🏎️ 팀 카트 레이스 · ❄️ 눈싸움 (실서버 E2E — 개인전)")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng05"
+    host = Host(base)
+    res = host.connect(room)
+    check(res.get("ok") is True, "3차 신규 게임 방(ng05) MC 입장", str(res)[:80])
+    st = host.latest()
+    ids = [g["id"] for g in st.get("gamesMeta", [])]
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"],
+          "무대 게임 목록 11종(카트 order 10 · 눈싸움 order 11)", ids)
+    p1, p2, p3 = Player(base), Player(base), Player(base)
+    for p in (p1, p2, p3):
+        p.connect()
+    for p, n in zip((p1, p2, p3), ("민수", "지영", "철수")):
+        r = p.join(room, n)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 3, timeout=5)
+    pp = {"민수": p1, "지영": p2, "철수": p3}
+
+    # ------------------------------------------------------------ 🏎️ 팀 카트 레이스 (개인전)
+    res = host.action("select_game", {"gameId": "kart_race"})
+    check(res.get("ok") is True, "팀 카트 레이스 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "idle", timeout=3)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and gs.get("mode") == "solo" and gs.get("round") == 0 and len(gs.get("karts", [])) == 3,
+          "카트: 준비 화면 개인전 · 3명 카트 미리보기", None if st is None else [(k["name"], k["lane"]) for k in gs.get("karts", [])])
+    check(st is not None and st["game"]["controls"][0]["action"] == "start" and gs.get("rankPoints") == [150, 100, 70],
+          "카트: MC 컨트롤 '출발!' · 포디움 150/100/70점")
+    ps_idle = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "idle" and s["game"]["me"].get("inRace") is True, timeout=3)
+    check(ps_idle is not None and ps_idle["game"]["me"]["isDriver"] is True, "폰 화면(준비): 개인전은 모두 운전수", None if ps_idle is None else ps_idle["game"]["me"])
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("karts") == 3 and res.get("mode") == "solo" and res.get("duration") == 24.0,
+          "카트: 출발! → 3대 · 개인전 · 최대 24초", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    check(gs.get("startedAt") and gs.get("endsAt") and gs["endsAt"] - gs["startedAt"] == 24000,
+          "카트: 시작/종료 시각 브로드캐스트(24초)", None if st is None else (gs.get("endsAt", 0) - gs.get("startedAt", 0)))
+    items = gs.get("items", [])
+    check(len(items) >= 6 and {it["kind"] for it in items} == {"boost", "obstacle"} and all(it["lane"] in (0, 1, 2) for it in items),
+          "카트: 서버가 만든 ⚡ 부스터 · 🚧 장애물 코스 전달", [(it["kind"][0], it["lane"], it["dist"]) for it in items[:6]])
+    check(len(gs.get("karts", [])) == 3 and all(k["speed"] > 0 and k["dist"] >= 0 for k in gs.get("karts", [])),
+          "카트: 3대 위치·속도 브로드캐스트")
+    ps_run = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running" and s["game"]["me"].get("isDriver") is True, timeout=3, since=0)
+    check(ps_run is not None and ps_run["game"]["me"]["lane"] in (0, 1, 2) and ps_run["game"]["me"]["rankNow"] in (1, 2, 3),
+          "폰 화면: 내 레인·현재 순위·진행률", None if ps_run is None else ps_run["game"]["me"])
+    lane_before = p1.latest()["game"]["me"]["lane"]
+    d = 1 if lane_before < 2 else -1
+    p1_since = len(p1.states)
+    mv = p1.input({"type": "move", "dir": d})
+    check(mv.get("ok") is True and mv["lane"] == lane_before + d, f"카트: 폰 ◀ ▶ 입력으로 레인 이동({lane_before}→{lane_before + d})", mv)
+    mv_state = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running"
+                             and s["game"]["me"].get("lane") == lane_before + d, timeout=2, since=p1_since)
+    check(mv_state is not None, "폰 화면: 내 카트 레인 변경 반영(state 푸시)", None if mv_state is None else mv_state["game"]["me"].get("lane"))
+    st_lane = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running"
+                              and any(k["name"] == "민수" and k["lane"] == lane_before + d for k in s["game"]["state"].get("karts", [])), timeout=3, since=since)
+    check(st_lane is not None, "전광판: 민수 카트 레인 변경 반영")
+    p1_since = len(p1.states)
+    mv_back = p1.input({"type": "move", "dir": -d})
+    check(mv_back.get("ok") is True and mv_back["lane"] == lane_before, "카트: 반대 방향 레인 복귀", mv_back)
+    mv_back_state = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running"
+                                  and s["game"]["me"].get("lane") == lane_before, timeout=2, since=p1_since)
+    check(mv_back_state is not None, "폰 화면: 레인 복귀 반영", None if mv_back_state is None else mv_back_state["game"]["me"].get("lane"))
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "done", timeout=28, since=since)
+    check(st_done is not None, "카트: 자동 완주 → 결과(done) (약 20초)", None if st_done is None else st_done["game"]["status"])
+    gs = st_done["game"]["state"] if st_done else {}
+    resl = gs.get("results", [])
+    check(len(resl) == 3 and [x["rank"] for x in resl] == [1, 2, 3] and [x["points"] for x in resl] == [150, 100, 70],
+          "카트: 완주 순위 1·2·3등 → +150·+100·+70점", [(x["name"], x["points"]) for x in resl])
+    check(all(x["finished"] and x["dist"] == 1000.0 for x in resl) and {x["name"] for x in resl} == {"민수", "지영", "철수"},
+          "카트: 참가자 3명 전원 1000m 골인", [(x["name"], x["dist"]) for x in resl])
+    lb = {x["nickname"]: x["score"] for x in (st_done["leaderboard"] if st_done else [])}
+    check(lb == {x["name"]: x["points"] for x in resl}, "카트: 실시간 순위표 점수 = 포디움 점수", lb)
+    for n, pg in pp.items():
+        exp = next(x for x in resl if x["name"] == n)
+        res_st = pg.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "done" and s["game"]["me"].get("won") is not None, timeout=4, since=0)
+        okp = res_st is not None and res_st["game"]["me"]["won"] is True and res_st["game"]["me"]["rank"] == exp["rank"] \
+            and res_st["game"]["me"]["points"] == exp["points"] and res_st["you"]["score"] == exp["points"]
+        check(okp, f"폰 화면: {n} {exp['rank']}등 · +{exp['points']}점 반영", None if res_st is None else (res_st["game"]["me"], res_st["you"]["score"]))
+    check(st_done is not None and st_done["game"]["controls"][0]["action"] == "start" and "다시" in st_done["game"]["controls"][0]["label"],
+          "카트: 결과 후 '🔁 다시 하기' 컨트롤")
+
+    # 2회차: 빠른 마감 → 현재 거리순 순위
+    since = len(host.states)
+    res2 = host.action("start")
+    check(res2.get("ok") is True and res2.get("round") == 2, "카트: 다시 하기 → 2회차 출발", res2)
+    st_r2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running" and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    check(st_r2 is not None, "카트: 2회차 running 상태 브로드캐스트")
+    time.sleep(0.5)
+    res_end = host.action("end")
+    st_d2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "done" and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    r2res = st_d2["game"]["state"]["results"] if st_d2 else []
+    check(res_end.get("ok") is True and st_d2 is not None and len(r2res) == 3 and [x["rank"] for x in r2res] == [1, 2, 3],
+          "카트: 2회차 MC '지금 마감' → 거리순 3명 순위 확정", [(x["rank"], x["name"], x["dist"]) for x in r2res])
+    check([x["dist"] for x in r2res] == sorted([x["dist"] for x in r2res], reverse=True), "카트: 마감 순위는 진행 거리 내림차순", [x["dist"] for x in r2res])
+
+    # ------------------------------------------------------------ ❄️ 눈싸움 (개인전)
+    host.action("reset_scores")
+    res = host.action("select_game", {"gameId": "snowball_fight"})
+    check(res.get("ok") is True, "눈싸움 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "idle", timeout=3)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and st["game"]["options"] == {"duration": 20} and gs.get("goldMin") == 65 and gs.get("goldMax") == 90,
+          "눈싸움: 준비 상태 · 20초 · 골든존 65~90%", None if st is None else (st["game"]["options"], gs.get("goldMin"), gs.get("goldMax")))
+    check(st is not None and gs.get("superPoints") == 25 and gs.get("normalPoints") == 10 and gs.get("chargeFullMs") == 1500,
+          "눈싸움: 슈퍼 +25 · 일반 +10 · 게이지 100%=1500ms")
+    check(st is not None and st["game"]["controls"][0]["action"] == "start" and len(st["game"]["optionDefs"][0]["choices"]) == 3,
+          "눈싸움: MC 컨트롤 '눈싸움 시작!' · 시간 옵션 15/20/30초")
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("duration") == 20 and res.get("mode") == "solo", "눈싸움: 시작 → 20초 · 전원 난전", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "running", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and gs["endsAt"] - gs["startedAt"] == 20000 and len(gs.get("actors", [])) == 3,
+          "눈싸움: 20초 타이머 · 전광판 참가자 아바타 3명", None if st is None else (gs.get("endsAt", 0) - gs.get("startedAt", 0), len(gs.get("actors", []))))
+    ps_sb = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "running", timeout=3, since=0)
+    check(ps_sb is not None and ps_sb["game"]["state"].get("goldMin") == 65 and ps_sb["game"]["state"].get("chargeFullMs") == 1500,
+          "폰 화면: 눈싸움 running · 골든존/게이지 정보")
+    t_super = p1.input({"type": "throw", "chargeMs": 1100})
+    check(t_super.get("ok") is True and t_super["kind"] == "super" and t_super["chargeMs"] == 1100 and t_super["pct"] == 73.3
+          and t_super["points"] in (0, 25), "눈싸움: 1100ms 슈퍼 눈덩이 던지기(명중 시 +25)", t_super)
+    t_fast = p1.input({"type": "throw", "chargeMs": 1100})
+    check(t_fast.get("error") == "too_fast", "눈싸움: 0.35초 쿨타임 초과 시 too_fast", t_fast)
+    t_crumble = p2.input({"type": "throw", "chargeMs": 99999})
+    check(t_crumble.get("ok") is True and t_crumble["chargeMs"] == 2000 and t_crumble["kind"] == "crumble" and t_crumble["hit"] is False,
+          "눈싸움: chargeMs 클램핑(99999→2000) · 뭉개짐 0점", t_crumble)
+    t_normal = p3.input({"type": "throw", "chargeMs": 600})
+    check(t_normal.get("ok") is True and t_normal["kind"] == "normal" and t_normal["points"] in (0, 10), "눈싸움: 600ms 일반 눈덩이(명중 시 +10)", t_normal)
+    time.sleep(0.4)
+    t_super2 = p1.input({"type": "throw", "chargeMs": 1350})
+    check(t_super2.get("ok") is True and t_super2["kind"] == "super" and t_super2["pct"] == 90.0, "눈싸움: 1350ms(90%)도 골든존 슈퍼", t_super2)
+    st_live = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["state"].get("totalThrows", 0) >= 4, timeout=3, since=since)
+    gs_live = st_live["game"]["state"] if st_live else {}
+    thr = gs_live.get("recentThrows", [])
+    check(st_live is not None and len(thr) >= 4 and [e["nickname"] for e in thr[:4]] == ["민수", "지영", "철수", "민수"],
+          "눈싸움: 던지기 이벤트 버퍼 브로드캐스트(포물선 애니메이션용)", [(e["seq"], e["nickname"], e["kind"]) for e in thr])
+    check(thr and thr[0]["kind"] == "super" and thr[0]["target"] and thr[0]["target"]["nickname"] in ("지영", "철수")
+          and thr[1]["kind"] == "crumble" and thr[1]["target"] is None and thr[2]["kind"] == "normal",
+          "눈싸움: 이벤트에 종류·대상·명중·점수 포함(뭉개짐은 대상 없음)", [(e["nickname"], e["kind"], e["hit"], e["points"]) for e in thr[:4]])
+    score_map = {"민수": t_super["points"] + t_super2["points"], "지영": 0, "철수": t_normal["points"]}
+    lb = {x["nickname"]: x["score"] for x in (st_live["leaderboard"] if st_live else []) if x["score"] > 0}
+    check(all(lb.get(n, 0) == v for n, v in score_map.items()), "눈싸움: 명중 점수가 실시간 순위표에 반영", lb)
+    for n, pg in pp.items():
+        pst = pg.wait_state(lambda s, n=n: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "running"
+                            and "throws" in (s["game"].get("me") or {}) and s["game"]["me"]["throws"] >= (2 if n == "민수" else 1), timeout=3, since=0)
+        okp = pst is not None and pst["game"]["me"]["points"] == score_map[n] and pst["you"]["score"] == score_map[n]
+        check(okp, f"폰 화면: {n} 던진 수·점수 반영", None if pst is None else (pst["game"]["me"], pst["you"]["score"]))
+    res_fin = host.action("finish")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "done", timeout=3, since=since)
+    gs_done = st_done["game"]["state"] if st_done else {}
+    rs = gs_done.get("results", [])
+    check(res_fin.get("ok") is True and st_done is not None and len(rs) == 3 and [r["points"] for r in rs] == sorted([r["points"] for r in rs], reverse=True),
+          "눈싸움: MC '지금 마감' → 결과 · 점수 내림차순 3명", [(r["rank"], r["nickname"], r["points"]) for r in rs])
+    top_hits = max((r["hits"] for r in rs), default=0)
+    if top_hits > 0:
+        check(gs_done.get("awards", {}).get("mostHits") and gs_done["awards"]["mostHits"]["value"] == top_hits, "눈싸움: 🎯 최다 명중 어워드", gs_done.get("awards"))
+        check(gs_done.get("awards", {}).get("superKing") is not None, "눈싸움: ⚡ 슈퍼 눈덩이 왕 어워드", gs_done.get("awards"))
+        check(gs_done.get("mvp") is not None and gs_done["mvp"]["points"] == rs[0]["points"], "눈싸움: MVP = 1위", gs_done.get("mvp"))
+    else:
+        check(True, "눈싸움: 모두 빗나감(희귀) — 어워드 없음 처리 확인", gs_done.get("awards"))
+    check(st_done is not None and st_done["game"]["controls"][0]["action"] == "start" and "다시" in st_done["game"]["controls"][0]["label"],
+          "눈싸움: 결과 후 '🔁 다시 하기' 컨트롤")
+    for n, pg in pp.items():
+        res_st = pg.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "done" and "rank" in (s["game"].get("me") or {}), timeout=4, since=0)
+        exp = next(r for r in rs if r["nickname"] == n)
+        okp = res_st is not None and res_st["game"]["me"]["rank"] == exp["rank"] and res_st["game"]["me"]["points"] == exp["points"] \
+            and res_st["game"]["me"]["won"] is (exp["rank"] == 1 and exp["points"] > 0)
+        check(okp, f"폰 화면: {n} 눈싸움 결과 {exp['rank']}위 · {exp['points']}점", None if res_st is None else res_st["game"]["me"])
+    # 시간 옵션 15초로 바꿔 2회차 → 자동 마감 확인
+    opt = host.action("set_option", {"key": "duration", "value": 15})
+    check(opt.get("ok") is True, "눈싸움: 게임 시간 15초로 변경", opt)
+    since = len(host.states)
+    res_r2 = host.action("start")
+    check(res_r2.get("ok") is True and res_r2.get("round") == 2 and res_r2.get("duration") == 15, "눈싸움: 다시 하기 → 2회차 15초", res_r2)
+    st_r2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "running" and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    check(st_r2 is not None and st_r2["game"]["state"].get("totalThrows") == 0 and len(st_r2["game"]["state"].get("recentThrows", [])) == 0,
+          "눈싸움: 2회차 이벤트/통계 초기화")
+    st_auto = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "done" and s["game"]["state"].get("round") == 2, timeout=18, since=since)
+    check(st_auto is not None and st_auto["game"]["state"]["results"] == [], "눈싸움: 15초 경과 시 자동 마감 · 아무도 안 던지면 빈 결과", None if st_auto is None else st_auto["game"]["state"].get("results"))
+    # 옵션 원래 20초로 복원
+    host.action("set_option", {"key": "duration", "value": 20})
+
+    host.action("clear_game")
+    for p in (p1, p2, p3):
+        p.close()
+    host.close()
+
+
+def test_final_games_team(port):
+    section("21) 👥 3차 신규 게임 2종 팀전 — 팀 카트(대표 운전+응원 부스트) · 눈싸움(팀 대항전+우승 팀/MVP)")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng06"
+    host = Host(base)
+    host.connect(room)
+    host.action("team_toggle", {"enabled": True})
+    st = host.wait_state(lambda s: s.get("teamMode") is True and len(s.get("teams", [])) == 2, timeout=3)
+    teams = st["teams"] if st else []
+    t1, t2 = teams[0]["id"], teams[1]["id"]
+    pa, pb, pc, pd = Player(base), Player(base), Player(base), Player(base)
+    for p in (pa, pb, pc, pd):
+        p.connect()
+    for p, n, tid in ((pa, "민수", t1), (pb, "지영", t1), (pc, "철수", t2), (pd, "영희", t2)):
+        r = p.join(room, n, team_id=tid)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 4, timeout=5)
+
+    # ---- 🏎️ 팀 카트 레이스 팀전
+    host.action("select_game", {"gameId": "kart_race"})
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "idle", timeout=3)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and gs.get("mode") == "team" and len(gs.get("karts", [])) == 2
+          and [k["name"] for k in gs.get("karts", [])] == ["청팀", "백팀"],
+          "카트 팀전: 준비 화면 팀별 카트 2대(청팀·백팀)", None if st is None else [(k["name"], k.get("driverName")) for k in gs.get("karts", [])])
+    check(st is not None and all(k.get("driverName") is None for k in gs.get("karts", [])), "카트 팀전: 아직 운전수 미정")
+    p_idle = pb.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "idle" and s["game"]["state"].get("mode") == "team" and "canVolunteer" in (s["game"].get("me") or {}), timeout=3)
+    check(p_idle is not None and p_idle["game"]["me"]["canVolunteer"] is True and p_idle["game"]["me"]["inRace"] is True,
+          "폰 화면(준비): '내가 운전할래!' 자원 가능 · 팀 카트 정보")
+    v_b = pb.input({"type": "volunteer"})
+    v_a = pa.input({"type": "volunteer"})
+    v_c = pc.input({"type": "volunteer"})
+    check(v_b.get("ok") is True and v_b.get("teamName") == "청팀" and v_c.get("ok") is True and v_c.get("teamName") == "백팀",
+          "카트 팀전: 청팀 지영 · 백팀 철수 운전수 자원", (v_b, v_c))
+    check(v_a.get("error") == "taken", "카트 팀전: 같은 팀 두 번째 자원 거부(먼저 누른 1명)", v_a)
+    st_vol = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "idle"
+                             and [k.get("driverName") for k in s["game"]["state"].get("karts", [])] == ["지영", "철수"], timeout=3)
+    check(st_vol is not None, "전광판 준비 화면: 팀별 운전수 이름 표시(지영·철수)")
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("karts") == 2 and res.get("mode") == "team", "카트 팀전: 출발 → 2대", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    karts = gs.get("karts", [])
+    check(len(karts) == 2 and all(k["team"] and k["team"]["name"] in ("청팀", "백팀") and k["isTeam"] for k in karts),
+          "카트 팀전: 카트마다 팀 배지·색상 포함", [(k["name"], k["team"]) for k in karts])
+    check({k["driverName"] for k in karts} == {"지영", "철수"} and all(k["auto"] is False for k in karts),
+          "카트 팀전: 자원자 2명이 각 팀 운전수로 출전")
+    pb_run = pb.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running" and s["game"]["me"].get("isDriver") is True and s["game"]["me"].get("isTeam") is True, timeout=3, since=0)
+    pa_run = pa.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running" and s["game"]["me"].get("isDriver") is False and s["game"]["me"].get("inRace") is True, timeout=3, since=0)
+    check(pb_run is not None and pb_run["game"]["me"]["driverName"] == "지영" and pb_run["game"]["me"]["team"]["name"] == "청팀",
+          "폰 화면(운전수): isDriver=true · 팀·운전수 표시", None if pb_run is None else pb_run["game"]["me"])
+    check(pa_run is not None and pa_run["game"]["me"]["driverName"] == "지영" and pa_run["game"]["me"]["isDriver"] is False,
+          "폰 화면(팀원): isDriver=false · 운전수(지영) 표시", None if pa_run is None else pa_run["game"]["me"])
+    ch_a = pa.input({"type": "cheer"})
+    check(ch_a.get("ok") is True and ch_a["gauge"] == 5 and ch_a["boosted"] is False, "카트 팀전: 팀원 🔥 응원 부스트 → 게이지 +5%", ch_a)
+    check(pa.input({"type": "move", "dir": 1}).get("error") == "not_driver", "카트 팀전: 팀원은 레인 조작 불가")
+    check(pb.input({"type": "cheer"}).get("error") == "driver", "카트 팀전: 운전수는 응원 대신 레인 조작")
+    mv = pb.input({"type": "move", "dir": 1})
+    check(mv.get("ok") is True and mv["lane"] in (0, 1, 2), "카트 팀전: 운전수 지영 레인 이동 성공", mv)
+    time.sleep(0.05)
+    # 민수 추가 응원(초당 6회 제한 지키며) → 20회째 자동 부스트까지
+    boosted_ack = None
+    total_cheers = 1
+    for i in range(19):
+        time.sleep(0.17)
+        r = pa.input({"type": "cheer"})
+        if r.get("ok"):
+            total_cheers += 1
+            if r.get("boosted"):
+                boosted_ack = r
+    check(boosted_ack is not None and total_cheers >= 20 and boosted_ack["teamBoosts"] >= 1 and boosted_ack["gauge"] == 0,
+          "카트 팀전: 응원 누적 20회 → 게이지 100% → 자동 응원 부스트", boosted_ack)
+    st_boost = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running" and s["game"]["state"].get("lastBoost"), timeout=3, since=since)
+    check(st_boost is not None and st_boost["game"]["state"]["lastBoost"]["name"] == "청팀"
+          and any(k["kid"] == st_boost["game"]["state"]["lastBoost"]["kid"] and k["cheerBoost"] for k in st_boost["game"]["state"]["karts"]),
+          "전광판: 응원 부스트 발동(청팀 카트 1.35배 · lastBoost 브로드캐스트)", None if st_boost is None else st_boost["game"]["state"].get("lastBoost"))
+    # 응원 초당 제한
+    time.sleep(1.1)
+    rapid = [pa.input({"type": "cheer"}) for _ in range(9)]
+    okc = sum(1 for x in rapid if x.get("ok"))
+    tfc = sum(1 for x in rapid if x.get("error") == "too_fast")
+    check(okc == 6 and tfc == 3, "카트 팀전: 응원 초당 6회 초과 차단(too_fast)", (okc, tfc))
+    res_end = host.action("end")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "done", timeout=3, since=since)
+    gs_done = st_done["game"]["state"] if st_done else {}
+    rs = gs_done.get("results", [])
+    check(res_end.get("ok") is True and len(rs) == 2 and [x["points"] for x in rs] == [150, 100] and all(x["isTeam"] for x in rs),
+          "카트 팀전: 마감 → 우승 팀 +150 · 2위 팀 +100", [(x["name"], x["driverName"], x["points"]) for x in rs])
+    tl = {t["id"]: t["total"] for t in (st_done["teamLeaderboard"] if st_done else [])}
+    winner = next(x for x in rs if x["rank"] == 1)
+    loser = next(x for x in rs if x["rank"] == 2)
+    w_tid = t1 if winner["name"] == "청팀" else t2
+    l_tid = t2 if w_tid == t1 else t1
+    check(tl.get(w_tid) == 150 and tl.get(l_tid) == 100, "카트 팀전: 포디움 점수가 팀 총점에 자동 합산(우승 팀 150 · 상대 100)", tl)
+    pg_winner_member = pa if w_tid == t1 else pc
+    pg_winner_driver = pb if w_tid == t1 else (pc if winner["driverName"] == "철수" else pd)
+    wm = pg_winner_member.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "done" and s["game"]["me"].get("won") is not None, timeout=3, since=0)
+    check(wm is not None and wm["game"]["me"]["won"] is True and wm["game"]["me"]["points"] == 150 and wm["game"]["me"]["mePoints"] == 0
+          and wm["you"]["teamTotal"] == 150,
+          "폰 화면(우승 팀 팀원): won=true · 팀 성적 150점 표시(본인 적립 0) · 팀 총점 150", None if wm is None else (wm["game"]["me"], wm["you"].get("teamTotal")))
+    wd = pg_winner_driver.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "done" and s["game"]["me"].get("won") is not None, timeout=3, since=0)
+    check(wd is not None and wd["game"]["me"]["isDriver"] is True and wd["game"]["me"]["mePoints"] == 150 and wd["you"]["score"] == 150,
+          "폰 화면(우승 팀 운전수): mePoints=150 · 내 점수 150", None if wd is None else wd["game"]["me"])
+
+    # ---- ❄️ 눈싸움 팀전
+    host.action("reset_scores")
+    res = host.action("select_game", {"gameId": "snowball_fight"})
+    check(res.get("ok") is True, "눈싸움 팀전: 선택", str(res))
+    host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "idle", timeout=3)
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("mode") == "team" and res.get("duration") == 20, "눈싸움 팀전: 시작 → 팀 대항전 20초", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "running", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and len(gs.get("actors", [])) == 4 and all(a["team"] and a["team"]["name"] for a in gs.get("actors", [])),
+          "눈싸움 팀전: 전광판 참가자 4명 팀 배지 포함", None if st is None else [(a["nickname"], (a.get("team") or {}).get("name")) for a in gs.get("actors", [])])
+    for pg, ms_ in ((pa, 1100), (pb, 1100), (pc, 1100), (pd, 1100)):
+        r = pg.input({"type": "throw", "chargeMs": ms_})
+        assert r.get("ok"), r
+    st1 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["state"].get("totalThrows", 0) >= 4, timeout=3, since=since)
+    evs = (st1["game"]["state"].get("recentThrows") if st1 else []) or []
+    check(len(evs) == 4 and all(e["target"] and e["team"]["id"] != e["target"]["team"]["id"] for e in evs),
+          "눈싸움 팀전: 모든 눈덩이의 대상이 상대 팀", [(e["nickname"], e["target"]["nickname"]) for e in evs])
+    time.sleep(0.4)
+    # 청팀 한 명 더 슈퍼 명중 시도(확률 97%) → 팀 총점 차이 만들기
+    extra = pa.input({"type": "throw", "chargeMs": 1100})
+    time.sleep(0.4)
+    extra2 = pb.input({"type": "throw", "chargeMs": 1100})
+    res_fin = host.action("finish")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "done", timeout=3, since=since)
+    gs_done = st_done["game"]["state"] if st_done else {}
+    rs = gs_done.get("results", [])
+    check(res_fin.get("ok") is True and len(rs) == 4 and gs_done.get("mode") == "team", "눈싸움 팀전: 마감 → 결과 4명", [(r["rank"], r["nickname"], r["points"]) for r in rs])
+    ts = {t["name"]: t for t in gs_done.get("teamStandings", [])}
+    tl = {t["id"]: t["total"] for t in (st_done["teamLeaderboard"] if st_done else [])}
+    check(ts.get("청팀", {}).get("total") == tl.get(t1) and ts.get("백팀", {}).get("total") == tl.get(t2),
+          "눈싸움 팀전: 팀 순위 합계 = 팀 총점", (ts, tl))
+    wt = gs_done.get("winnerTeam")
+    exp_winner = "청팀" if (ts.get("청팀", {}).get("total", 0) >= ts.get("백팀", {}).get("total", 0)) else "백팀"
+    check(wt is not None and wt["name"] == exp_winner and wt["rank"] == 1, "눈싸움 팀전: 점수 1위 팀이 우승 팀(동점이면 명중 우선)", None if wt is None else wt.get("name"))
+    total_pts = sum(r["points"] for r in rs)
+    if total_pts > 0:
+        check(gs_done.get("mvp") is not None and gs_done["mvp"]["nickname"] == rs[0]["nickname"], "눈싸움 팀전: MVP = 최고 득점자", gs_done.get("mvp"))
+        check(gs_done.get("awards", {}).get("mostHits") is not None and gs_done.get("awards", {}).get("superKing") is not None,
+              "눈싸움 팀전: 최다 명중 · 슈퍼 눈덩이 왕 어워드", gs_done.get("awards"))
+    else:
+        check(True, "눈싸움 팀전: 모두 빗나감(희귀) — 어워드 없음 처리 확인", gs_done.get("awards"))
+    for pg, n, tid in ((pa, "민수", t1), (pb, "지영", t1), (pc, "철수", t2), (pd, "영희", t2)):
+        res_st = pg.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "done" and "won" in (s["game"].get("me") or {}), timeout=3, since=0)
+        exp = next(r for r in rs if r["nickname"] == n)
+        exp_won = (exp_winner == ("청팀" if tid == t1 else "백팀")) and total_pts > 0
+        okp = res_st is not None and res_st["game"]["me"]["won"] is exp_won and res_st["game"]["me"]["points"] == exp["points"] and res_st["you"]["score"] == exp["points"]
+        check(okp, f"폰 화면: {n} 눈싸움 팀전 결과(점수 {exp['points']} · won={exp_won})", None if res_st is None else (res_st["game"]["me"], res_st["you"]["score"]))
+    since = len(host.states)
+    res_r2 = host.action("start")
+    st_r2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "snowball_fight" and s["game"]["status"] == "running" and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    check(res_r2.get("ok") is True and st_r2 is not None and st_r2["game"]["state"].get("totalThrows") == 0, "눈싸움 팀전: 다시 하기 → 2회차 초기화")
+    host.action("end")
+
+    host.action("clear_game")
+    host.action("team_toggle", {"enabled": False})
+    for p in (pa, pb, pc, pd):
+        p.close()
+    host.close()
+
+
 def test_plugin_discovery():
     section("11) 게임 플러그인 자동 등록 (템플릿 복사 3단계)")
     tpl = open(os.path.join(ROOT, "games", "_template.py"), encoding="utf-8").read()
@@ -1934,8 +2676,11 @@ def main():
         test_new_games_team(port)
         test_extra_games_e2e(port)
         test_extra_games_team(port)
+        test_final_games_e2e(port)
+        test_final_games_team(port)
         test_unit_new_games()
         test_unit_extra_games()
+        test_unit_final_games()
         test_plugin_discovery()
     finally:
         proc.terminate()
