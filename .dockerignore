@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.git/
+.gitignore
+screenshots/
+preview-*.png
+tests/
+*.log
+.DS_Store
+tmp/

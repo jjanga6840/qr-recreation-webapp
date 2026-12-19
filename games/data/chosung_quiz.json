@@ -1,0 +1,32 @@
+{
+  "title": "초성 스피드 퀴즈",
+  "questionTime": 20,
+  "rankPoints": [100, 80, 60, 50, 40, 30, 20, 10],
+  "questions": [
+    {
+      "chosung": "ㅅㄱ",
+      "hint": "🍎 빨간 과일",
+      "answers": ["사과"]
+    },
+    {
+      "chosung": "ㅌㅅ",
+      "hint": "🚕 도로 위 탈것",
+      "answers": ["택시"]
+    },
+    {
+      "chosung": "ㅂㅂㅂ",
+      "hint": "🍚 대표 한식",
+      "answers": ["비빔밥"]
+    },
+    {
+      "chosung": "ㅊㅋ",
+      "hint": "🍗 바삭한 인기 메뉴",
+      "answers": ["치킨"]
+    },
+    {
+      "chosung": "ㅅㅂㅊ",
+      "hint": "🚒 불을 끄는 차",
+      "answers": ["소방차"]
+    }
+  ]
+}

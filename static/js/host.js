@@ -1,0 +1,740 @@
+/* 🎮 QR 레크리에이션 — 무대 전광판(/host) 스크립트 */
+(() => {
+  'use strict';
+
+  const BOOT = window.__BOOT__ || {};
+  const ROOM = String(BOOT.room || '4829');
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+
+  let state = null;
+  let clockOffset = 0;       // 서버 시각 - 내 시계(ms)
+  let stageKey = '';
+  let lastConfettiKey = '';
+  let toastTimer = null;
+  let pin = sessionStorage.getItem('qrr_host_pin') || '';
+  let rollTimer = null;
+
+  const socket = io({
+    transports: ['polling', 'websocket'],   // 폴링으로 먼저 붙고 → 가능하면 WebSocket으로 자동 업그레이드
+    reconnection: true,
+    reconnectionDelay: 400,
+    reconnectionDelayMax: 3000,
+    timeout: 10000,
+  });
+
+  const serverNow = () => Date.now() + clockOffset;
+
+  /* ------------------------------------------------------------- socket */
+  socket.on('connect', () => {
+    $('reconnectBar').classList.add('hidden');
+    $('connDot').classList.remove('off');
+    joinHost();
+  });
+  socket.on('disconnect', () => {
+    $('reconnectBar').classList.remove('hidden');
+    $('connDot').classList.add('off');
+  });
+  socket.on('state', (st) => setState(st));
+  socket.on('danmaku', (msg) => spawnDanmaku(msg));
+  socket.on('danmaku_clear', () => clearDanmaku());
+
+  function joinHost() {
+    socket.emit('host:join', { room: ROOM, pin }, (res) => {
+      if (!res) return;
+      if (res.ok) {
+        $('pinModal').classList.add('hidden');
+        if (res.state) setState(res.state);
+      } else if (res.error === 'pin_required') {
+        showPinModal(pin ? 'PIN이 맞지 않아요. 다시 입력해 주세요.' : '');
+      } else {
+        toast(res.message || '무대 화면에 들어갈 수 없어요');
+      }
+    });
+  }
+
+  function setState(st) {
+    if (!st) return;
+    state = st;
+    clockOffset = (st.serverNow || Date.now()) - Date.now();
+    renderAll();
+  }
+
+  /* ------------------------------------------------------------- actions */
+  function sendAction(action, payload) {
+    socket.emit('host:action', { action, payload: payload || {} }, (res) => {
+      if (res && res.ok === false) toast(res.message || '지금은 할 수 없어요');
+    });
+  }
+
+  function onSelectGame(gameId) {
+    const g = state && state.game;
+    if (g && g.id === gameId) return;
+    const active = g && !['idle', 'result', 'done'].includes(g.status);
+    if (active && !confirm('진행 중인 게임을 멈추고 다른 게임을 선택할까요?')) return;
+    sendAction('select_game', { gameId });
+  }
+
+  function onControl(action) {
+    if (action === 'noop') return;
+    sendAction(action, {});
+  }
+
+  /* ------------------------------------------------------------- render */
+  function renderAll() {
+    if (!state) return;
+    $('topRoomCode').textContent = ROOM;
+    $('footerCode').textContent = ROOM;
+    $('onlineCount').textContent = state.onlineCount ?? 0;
+    $('totalCount').textContent = state.totalCount ?? 0;
+
+    const tg = $('btnDanmakuToggle');
+    if (state.danmakuEnabled) {
+      tg.textContent = '💬 탄막 ON';
+      tg.classList.remove('off'); tg.classList.add('on');
+    } else {
+      tg.textContent = '🔇 탄막 OFF';
+      tg.classList.remove('on'); tg.classList.add('off');
+    }
+    $('danmaku-layer').classList.toggle('off', !state.danmakuEnabled);
+
+    renderLeaderboard();
+    renderGameGrid();
+    renderControls();
+    renderNames();
+    renderStage();
+  }
+
+  function renderLeaderboard() {
+    const el = $('leaderboard');
+    const lb = state.leaderboard || [];
+    if (!lb.length) {
+      el.innerHTML = '<li class="lb-empty">아직 참가자가 없어요.<br>QR을 찍고 입장해 보세요! 📱</li>';
+      return;
+    }
+    el.innerHTML = lb.slice(0, 10).map((p) => `
+      <li class="lb-row ${p.rank <= 3 ? 'r' + p.rank : ''}">
+        <span class="lb-rank">${p.rank}</span>
+        <span class="lb-name">${esc(p.nickname)}${p.online ? '' : '<span class="off-dot" title="오프라인"></span>'}</span>
+        <span class="lb-score">${p.score}</span>
+      </li>`).join('');
+  }
+
+  function renderGameGrid() {
+    const grid = $('gameGrid');
+    const meta = state.gamesMeta || [];
+    const cur = state.game ? state.game.id : null;
+    grid.innerHTML = meta.map((g) => `
+      <button type="button" class="game-card ${g.id === cur ? 'selected' : ''}" data-game="${esc(g.id)}">
+        <span class="gc-top"><span class="gc-emoji">${esc(g.emoji)}</span>${esc(g.name)}</span>
+        <span class="gc-desc">${esc(g.description)}</span>
+      </button>`).join('');
+    grid.querySelectorAll('.game-card').forEach((btn) => {
+      btn.onclick = () => onSelectGame(btn.dataset.game);
+    });
+  }
+
+  function renderControls() {
+    const g = state.game;
+    const tag = $('currentGameTag');
+    const optRow = $('optionRow');
+    const ctrl = $('controls');
+    if (!g) {
+      tag.textContent = '게임 없음';
+      optRow.innerHTML = '';
+      ctrl.innerHTML = '<div class="lb-empty" style="margin:0">왼쪽에서 게임을 골라 주세요!</div>';
+      return;
+    }
+    tag.textContent = `${g.emoji} ${g.name}`;
+    const defs = g.optionDefs || [];
+    optRow.innerHTML = defs.map((d) => `
+      <div class="option-group"><span>${esc(d.label)}</span>
+        ${(d.choices || []).map((c) => `
+          <button type="button" class="option-chip ${g.options[d.key] === c.value ? 'active' : ''}"
+                  data-key="${esc(d.key)}" data-value="${esc(String(c.value))}">${esc(c.label)}</button>`).join('')}
+      </div>`).join('');
+    optRow.querySelectorAll('.option-chip').forEach((b) => {
+      b.onclick = () => {
+        const key = b.dataset.key;
+        const d = defs.find((x) => x.key === key);
+        const choice = d && (d.choices || []).find((c) => String(c.value) === b.dataset.value);
+        sendAction('set_option', { key, value: choice ? choice.value : b.dataset.value });
+      };
+    });
+
+    ctrl.innerHTML = (g.controls || []).map((c) => {
+      const cls = c.style === 'primary' ? 'primary' : c.style === 'danger' ? 'danger' : 'ghost';
+      return `<button type="button" class="btn ${cls}" data-action="${esc(c.action)}" ${c.disabled ? 'disabled' : ''}>${esc(c.label)}</button>`;
+    }).join('');
+    ctrl.querySelectorAll('button[data-action]').forEach((b) => {
+      b.onclick = () => onControl(b.dataset.action);
+    });
+  }
+
+  function renderNames() {
+    const names = state.onlineNames || [];
+    const track = $('namesTrack');
+    if (!names.length) {
+      track.style.animation = 'none';
+      track.innerHTML = '<span class="name-chip">아직 없음 — QR을 찍고 입장해 주세요!</span>';
+      return;
+    }
+    const chips = names.map((n) => `<span class="name-chip">${esc(n)}</span>`).join('');
+    track.style.animation = 'none';
+    track.innerHTML = chips + chips;
+    track.style.animationDuration = Math.max(14, names.length * 2.2) + 's';
+    void track.offsetWidth;
+    track.style.animation = '';
+  }
+
+  /* ------------------------------------------------------------- stage */
+  function renderStage() {
+    const g = state.game;
+    let key = 'lobby';
+    if (g) {
+      const s = g.state || {};
+      key = `game|${g.id}|${g.status}|${s.round || 0}`;
+      if (s.winners && s.winners.length && g.id === 'lucky_draw') key += '|w' + s.winners.map((w) => w.nickname).join(',');
+    }
+    if (key !== stageKey) {
+      stageKey = key;
+      mountStage();
+    }
+    updateStage();
+
+    // 결과/당첨 순간에만 색종이 폭발
+    const isResult = g && (g.status === 'result' || (g.id === 'lucky_draw' && g.status === 'done'));
+    if (isResult && key !== lastConfettiKey) {
+      lastConfettiKey = key;
+      burstConfetti();
+    }
+  }
+
+  function mountStage() {
+    const stage = $('stage');
+    const g = state.game;
+    if (!g) { stage.innerHTML = lobbySkeleton(); return; }
+    if (g.status === 'idle') { stage.innerHTML = readySkeleton(g); return; }
+    if (g.status === 'result' && ['tap_rush', 'ox_quiz', 'chosung_quiz'].includes(g.id)) {
+      stage.innerHTML = resultSkeleton();
+      return;
+    }
+    switch (g.id) {
+      case 'tap_rush': stage.innerHTML = tapSkeleton(); break;
+      case 'ox_quiz': stage.innerHTML = oxSkeleton(); break;
+      case 'chosung_quiz': stage.innerHTML = choSkeleton(); break;
+      case 'lucky_draw': stage.innerHTML = luckySkeleton(); break;
+      default: stage.innerHTML = genericSkeleton(); break;
+    }
+  }
+
+  function lobbySkeleton() {
+    const qr = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
+    return `<div class="stage-view lobby">
+      <div class="lobby-qr-card">
+        <div class="qr-frame"><img src="${qr}" alt="참가 QR 코드"></div>
+        <div class="qr-caption">📱 카메라로 스캔!</div>
+      </div>
+      <div class="lobby-info">
+        <div class="lobby-kicker">스마트폰으로 바로 참여 · 설치 X · 로그인 X</div>
+        <h1 class="lobby-title">QR 찍고<br><span class="grad">같이 놀자!</span></h1>
+        <div class="lobby-steps">
+          <div class="step"><b>1</b> QR 스캔</div>
+          <div class="step"><b>2</b> 닉네임 입력</div>
+          <div class="step"><b>3</b> 게임 시작!</div>
+        </div>
+        <div class="room-code-big">방 코드 <span>${esc(ROOM)}</span></div>
+        <div class="join-url">${esc(BOOT.joinUrl || '')}</div>
+        <div class="lobby-count"><b id="lobbyOnline">0</b>명 접속 중 <span class="lobby-chips" id="lobbyChips"></span></div>
+      </div>
+    </div>`;
+  }
+
+  function readySkeleton(g) {
+    return `<div class="stage-view game-view" style="align-items:center;justify-content:center;text-align:center;">
+      <div style="font-size:clamp(64px,9vw,160px);line-height:1">${esc(g.emoji)}</div>
+      <div style="font-size:clamp(32px,3.6vw,68px);font-weight:900;letter-spacing:-1.5px">${esc(g.name)}</div>
+      <div style="font-size:clamp(16px,1.4vw,25px);color:var(--muted);font-weight:700;max-width:820px">${esc(g.description)}</div>
+      <div style="font-size:clamp(15px,1.25vw,23px);font-weight:900;color:#ffd166;margin-top:8px">곧 시작합니다! 📱 폰을 준비해 주세요</div>
+      <div class="lobby-chips" id="readyChips" style="margin-top:12px;justify-content:center"></div>
+    </div>`;
+  }
+
+  function resultSkeleton() {
+    return `<div class="stage-view result-screen">
+      <div class="result-title">🏆 최종 순위</div>
+      <div class="result-sub" id="resultSub"></div>
+      <div class="podium" id="podium"></div>
+      <div class="result-rest" id="resultRest"></div>
+      <div class="result-note">다음 게임도 기대해 주세요! 🎉</div>
+    </div>`;
+  }
+
+  function tapSkeleton() {
+    return `<div class="stage-view game-view">
+      <div class="g-top">
+        <div class="g-title"><span class="g-emoji">⚡</span>광클 배틀 <small>탭 1회 = 1점 + 순위 보너스</small></div>
+        <div class="g-badge">⏱ <b id="tapTime">0.0</b>초</div>
+      </div>
+      <div class="timer-bar"><div class="timer-fill" id="tapTimerBar" data-game="tap_rush"></div></div>
+      <div class="tap-main">
+        <div class="tap-left">
+          <div class="tap-ring" id="tapRing"><div class="tap-ring-inner">
+            <div class="tap-time"><span id="tapTimeBig">0</span><small>초</small></div>
+          </div></div>
+          <div class="tap-total">총 탭 수 <b id="tapTotal">0</b></div>
+        </div>
+        <div class="tap-live">
+          <div class="tap-live-title">🔥 실시간 연타 순위</div>
+          <div id="tapLive" class="tap-live-list"></div>
+        </div>
+      </div>
+      <div id="countdownOverlay" class="countdown-overlay hidden">
+        <div class="countdown-num" id="countdownNum">3</div>
+        <div class="countdown-sub">곧 시작! 버튼을 준비하세요 ⚡</div>
+      </div>
+    </div>`;
+  }
+
+  function oxSkeleton() {
+    return `<div class="stage-view game-view">
+      <div class="g-top">
+        <div class="g-title"><span class="g-emoji">⭕❌</span>OX 퀴즈</div>
+        <div class="g-badge">Q <b id="oxRound">1</b> / <span id="oxTotal">5</span></div>
+      </div>
+      <div class="timer-bar"><div class="timer-fill" id="oxTimerBar" data-game="ox_quiz"></div></div>
+      <div class="ox-question" id="oxQuestion"></div>
+      <div class="ox-bottom" id="oxBottom"></div>
+    </div>`;
+  }
+
+  function choSkeleton() {
+    return `<div class="stage-view game-view">
+      <div class="g-top">
+        <div class="g-title"><span class="g-emoji">🔤</span>초성 스피드 퀴즈</div>
+        <div class="g-badge">Q <b id="choRound">1</b> / <span id="choTotal">5</span></div>
+      </div>
+      <div class="timer-bar"><div class="timer-fill" id="choTimerBar" data-game="chosung_quiz"></div></div>
+      <div class="cho-main" id="choMain"></div>
+    </div>`;
+  }
+
+  function luckySkeleton() {
+    return `<div class="stage-view game-view">
+      <div class="g-top">
+        <div class="g-title"><span class="g-emoji">🎲</span>럭키 드로우</div>
+        <div class="g-badge" id="luckyBadge"></div>
+      </div>
+      <div class="lucky-main" id="luckyMain"></div>
+    </div>`;
+  }
+
+  function genericSkeleton() {
+    return `<div class="stage-view generic-game">
+      <div class="gen-headline" id="genHeadline"></div>
+      <div class="gen-big" id="genBig"></div>
+      <div class="gen-sub" id="genSub"></div>
+      <div class="gen-rows" id="genRows"></div>
+    </div>`;
+  }
+
+  function setText(id, v) {
+    const el = $(id);
+    if (el && el.textContent !== String(v)) el.textContent = String(v);
+  }
+
+  /* --------------------------------------------------- update dynamic stage */
+  function updateStage() {
+    const g = state.game;
+    if (!g) {
+      setText('lobbyOnline', state.onlineCount ?? 0);
+      const chips = $('lobbyChips');
+      if (chips) {
+        const names = state.onlineNames || [];
+        chips.innerHTML = names.slice(0, 5).map((n) => `<span class="lobby-chip">${esc(n)}</span>`).join('')
+          + (names.length > 5 ? `<span class="lobby-chip">+${names.length - 5}</span>` : '');
+      }
+      return;
+    }
+    const s = g.state || {};
+
+    if (g.status === 'idle') {
+      const chips = $('readyChips');
+      if (chips) {
+        const names = state.onlineNames || [];
+        chips.innerHTML = `<span class="lobby-chip">접속 ${state.onlineCount ?? 0}명</span>`
+          + names.slice(0, 8).map((n) => `<span class="lobby-chip">${esc(n)}</span>`).join('')
+          + (names.length > 8 ? `<span class="lobby-chip">+${names.length - 8}</span>` : '');
+      }
+      return;
+    }
+
+    if (g.status === 'result' && ['tap_rush', 'ox_quiz', 'chosung_quiz'].includes(g.id)) {
+      updateResult(g);
+      return;
+    }
+
+    switch (g.id) {
+      case 'tap_rush': updateTap(g, s); break;
+      case 'ox_quiz': updateOx(g, s); break;
+      case 'chosung_quiz': updateCho(g, s); break;
+      case 'lucky_draw': updateLucky(g, s); break;
+      default: updateGeneric(g, s); break;
+    }
+  }
+
+  function updateResult(g) {
+    setText('resultSub', `${g.emoji} ${g.name} 결과`);
+    const top = state.leaderboard || [];
+    const podium = $('podium');
+    const rest = $('resultRest');
+    if (!podium) return;
+    if (!top.length) {
+      podium.innerHTML = '<div class="podium-empty">참가자가 없어요</div>';
+      if (rest) rest.innerHTML = '';
+      return;
+    }
+    const cols = [[top[1], 2, '🥈'], [top[0], 1, '🥇'], [top[2], 3, '🥉']].map(([p, place, medal]) => {
+      if (!p) {
+        return `<div class="podium-col p${place}"><div class="podium-block">${place}</div></div>`;
+      }
+      return `<div class="podium-col p${place}">
+        <div class="podium-medal">${medal}</div>
+        <div class="podium-name">${esc(p.nickname)}</div>
+        <div class="podium-score">${p.score}점</div>
+        <div class="podium-block">${place}</div>
+      </div>`;
+    }).join('');
+    podium.innerHTML = cols;
+    if (rest) {
+      rest.innerHTML = top.slice(3, 10).map((p) => `<span class="rest-chip">${p.rank}위 ${esc(p.nickname)}<b>${p.score}점</b></span>`).join('');
+    }
+  }
+
+  function updateTap(g, s) {
+    setText('tapTotal', s.totalTaps ?? 0);
+    const list = $('tapLive');
+    if (list) {
+      const live = s.live || [];
+      if (!live.length) {
+        list.innerHTML = '<div class="tap-empty">👆 아직 아무도 연타하지 않았어요!</div>';
+      } else {
+        const max = Math.max(1, live[0].taps);
+        list.innerHTML = live.slice(0, 10).map((x) => `
+          <div class="tap-row ${x.rank <= 3 ? 'r' + x.rank : ''}">
+            <span class="tr-rank">${x.rank}</span>
+            <span class="tr-body">
+              <div class="tr-name">${esc(x.nickname)}</div>
+              <div class="tr-bar"><div class="tr-fill" style="width:${Math.max(4, Math.round(x.taps / max * 100))}%"></div></div>
+            </span>
+            <span class="tr-count">${x.taps}</span>
+          </div>`).join('');
+      }
+    }
+    const ov = $('countdownOverlay');
+    if (ov) ov.classList.toggle('hidden', g.status !== 'countdown');
+    tickTimers();
+  }
+
+  function updateOx(g, s) {
+    setText('oxRound', s.round ?? 0);
+    setText('oxTotal', s.totalRounds ?? 0);
+    const qEl = $('oxQuestion');
+    const bEl = $('oxBottom');
+    if (!qEl || !bEl) return;
+
+    if (g.status === 'question') {
+      qEl.textContent = s.question || '';
+      bEl.innerHTML = `<div class="ox-waiting">🙋 <b>${s.answeredCount ?? 0}</b>명 답하는 중...
+        <span class="ox-mini">⭕ ❌</span></div>`;
+    } else if (g.status === 'reveal') {
+      qEl.textContent = s.question || '';
+      const bar = $('oxTimerBar');
+      if (bar) { bar.style.width = '0%'; bar.classList.remove('warn'); }
+      const ans = !!s.answer;
+      const counts = s.counts || { O: 0, X: 0 };
+      bEl.innerHTML = `<div class="ox-reveal">
+        <div class="ox-answer ${ans ? 'o' : 'x'}">
+          <span class="oa-mark">${ans ? 'O' : 'X'}</span>
+          <span>정답은 <b style="color:${ans ? '#34d399' : '#ff5c8a'}">${ans ? 'O' : 'X'}</b>!</span>
+        </div>
+        <div class="ox-explain">${esc(s.explain || '')}</div>
+        <div class="ox-stats">
+          <span class="ox-stat o">⭕ O <b>${counts.O ?? 0}</b>명</span>
+          <span class="ox-stat x">❌ X <b>${counts.X ?? 0}</b>명</span>
+          <span class="ox-stat">✅ 정답 <b>${s.correctCount ?? 0}</b>명</span>
+          ${s.fastest ? `<span class="ox-fastest">⚡ 가장 빠른 정답: ${esc(s.fastest)}</span>` : ''}
+        </div>
+      </div>`;
+    }
+    tickTimers();
+  }
+
+  function updateCho(g, s) {
+    setText('choRound', s.round ?? 0);
+    setText('choTotal', s.totalRounds ?? 0);
+    const main = $('choMain');
+    if (!main) return;
+
+    if (g.status === 'question') {
+      const solvers = (s.topSolvers || []).map((x) =>
+        `<span class="solver-chip">${x.rank}등 ${esc(x.nickname)}<b>+${x.points}</b></span>`).join('');
+      main.innerHTML = `
+        <div class="cho-chosung">${esc(s.chosung || '')}</div>
+        <div class="cho-hint">${esc(s.hint || '')}</div>
+        <div class="cho-solved">✅ 정답자 <b>${s.solvedCount ?? 0}</b>명</div>
+        <div class="cho-solvers">${solvers}</div>`;
+    } else if (g.status === 'reveal') {
+      const bar = $('choTimerBar');
+      if (bar) { bar.style.width = '0%'; bar.classList.remove('warn'); }
+      const solvers = (s.solvers || []).map((x) =>
+        `<span class="solver-chip">${x.rank}등 ${esc(x.nickname)}<b>+${x.points}</b></span>`).join('');
+      main.innerHTML = `
+        <div class="cho-reveal-label">정답은</div>
+        <div class="cho-reveal-answer">${esc(s.answer || '')}</div>
+        <div class="cho-reveal-label">🎉 정답자 ${s.solvedCount ?? 0}명</div>
+        <div class="cho-reveal-solvers">${solvers || '<span class="cho-none">아쉽지만 이번엔 정답자가 없어요!</span>'}</div>`;
+    }
+    tickTimers();
+  }
+
+  function updateLucky(g, s) {
+    const badge = $('luckyBadge');
+    const main = $('luckyMain');
+    if (!main) return;
+
+    if (g.status === 'rolling') {
+      if (badge) badge.textContent = `🎰 추첨 중... ${s.winnersCount ?? 1}명`;
+      if (!main.querySelector('.slot-machine')) {
+        main.innerHTML = `<div class="slot-machine"><div class="slot-name" id="slotName">???</div></div>
+          <div class="slot-sub">두근두근... 행운의 주인공은?! 🎲</div>`;
+      }
+      if (!rollTimer) {
+        rollTimer = setInterval(() => {
+          const el = $('slotName');
+          const names = (state && state.game && state.game.state && state.game.state.candidates) || [];
+          if (el && names.length) el.textContent = names[Math.floor(Math.random() * names.length)];
+        }, 70);
+      }
+    } else {
+      if (rollTimer) { clearInterval(rollTimer); rollTimer = null; }
+      const winners = s.winners || [];
+      if (badge) badge.textContent = winners.length ? `👑 당첨 ${winners.length}명` : '🎲 추첨 대기';
+      if (winners.length) {
+        main.innerHTML = `
+          <div class="winners-grid">
+            ${winners.map((w) => `
+              <div class="winner-card">
+                <div class="winner-crown">👑</div>
+                <div class="winner-name">${esc(w.nickname)}</div>
+                <div class="winner-points">+${w.points}점 🎉</div>
+              </div>`).join('')}
+          </div>
+          <div class="slot-sub">축하합니다! 🎉</div>`;
+      } else {
+        main.innerHTML = '<div class="slot-sub">MC가 곧 추첨을 시작해요! 🎲</div>';
+      }
+    }
+  }
+
+  function updateGeneric(g, s) {
+    setText('genHeadline', s.headline || `${g.emoji} ${g.name}`);
+    setText('genBig', s.big || '');
+    setText('genSub', s.sub || '');
+    const rows = $('genRows');
+    if (rows) {
+      const list = s.rows || [];
+      rows.innerHTML = list.map((r) => `<div class="gen-row"><span>${esc(r.label ?? '')}</span><b>${esc(r.value ?? '')}</b></div>`).join('');
+    }
+  }
+
+  /* --------------------------------------------------------------- timers */
+  function tickTimers() {
+    if (!state || !state.game) return;
+    const g = state.game;
+    const s = g.state || {};
+    const now = serverNow();
+
+    if (g.id === 'tap_rush') {
+      if (g.status === 'countdown' && s.countdownEndsAt) {
+        const remain = Math.max(0, s.countdownEndsAt - now);
+        setText('countdownNum', Math.max(1, Math.ceil(remain / 1000)));
+      }
+      if (g.status === 'running' && s.endsAt) {
+        const total = (s.duration || 10) * 1000;
+        const remain = Math.max(0, s.endsAt - now);
+        setText('tapTimeBig', Math.ceil(remain / 1000));
+        setText('tapTime', (remain / 1000).toFixed(1));
+        const pct = Math.max(0, Math.min(100, remain / total * 100));
+        const bar = $('tapTimerBar');
+        if (bar) { bar.style.width = pct + '%'; bar.classList.toggle('warn', remain < 3000); }
+        const ring = $('tapRing');
+        if (ring) { ring.style.setProperty('--p', pct.toFixed(1)); ring.classList.toggle('warn', remain < 3000); }
+      }
+    } else if (g.id === 'ox_quiz' && g.status === 'question' && s.endsAt) {
+      const total = (s.questionTime || 15) * 1000;
+      const remain = Math.max(0, s.endsAt - now);
+      const bar = $('oxTimerBar');
+      if (bar) {
+        bar.style.width = Math.max(0, Math.min(100, remain / total * 100)) + '%';
+        bar.classList.toggle('warn', remain < 4000);
+      }
+    } else if (g.id === 'chosung_quiz' && g.status === 'question' && s.endsAt) {
+      const total = (s.questionTime || 20) * 1000;
+      const remain = Math.max(0, s.endsAt - now);
+      const bar = $('choTimerBar');
+      if (bar) {
+        bar.style.width = Math.max(0, Math.min(100, remain / total * 100)) + '%';
+        bar.classList.toggle('warn', remain < 5000);
+      }
+    }
+  }
+
+  /* -------------------------------------------------------------- danmaku */
+  const DM_LANES = 8;
+  let laneFreeAt = new Array(DM_LANES).fill(0);
+
+  function laneTop(i) {
+    const h = Math.max(50, Math.min(96, (window.innerHeight - 150) / DM_LANES));
+    return 78 + i * h;
+  }
+
+  function spawnDanmaku(msg) {
+    if (!state || !state.danmakuEnabled) return;
+    const layer = $('danmaku-layer');
+    const el = document.createElement('div');
+    el.className = 'dm';
+    const nick = document.createElement('span');
+    nick.className = 'dm-nick';
+    nick.textContent = msg.nickname || '';
+    const txt = document.createElement('span');
+    txt.textContent = msg.text || '';
+    el.appendChild(nick);
+    el.appendChild(txt);
+    el.style.color = msg.color || '#ffd166';
+    el.style.animationPlayState = 'paused';
+    layer.appendChild(el);
+
+    const now = performance.now();
+    let lane = 0;
+    for (let i = 1; i < DM_LANES; i++) {
+      if (laneFreeAt[i] < laneFreeAt[lane]) lane = i;
+    }
+    const startAt = Math.max(now, laneFreeAt[lane]);
+
+    const layerW = layer.clientWidth || window.innerWidth;
+    const w = el.offsetWidth || 300;
+    const gap = 56;
+    const dist = layerW + w + gap;
+    const speed = Math.max(200, layerW / 7.2);     // 화면 폭을 약 7초에 걸쳐 통과
+    const dur = (dist / speed) * 1000;
+
+    el.style.top = laneTop(lane) + 'px';
+    el.style.setProperty('--dm-dist', `-${dist}px`);
+    el.style.animationDuration = dur + 'ms';
+
+    const kick = () => { el.style.animationPlayState = 'running'; };
+    if (startAt > now) setTimeout(kick, startAt - now);
+    else requestAnimationFrame(() => requestAnimationFrame(kick));
+
+    laneFreeAt[lane] = startAt + dur + 120;   // 줄(레인)이 빌 때까지 다음 메시지는 기다림
+    el.addEventListener('animationend', () => el.remove());
+    setTimeout(() => el.remove(), (startAt - now) + dur + 800);
+  }
+
+  function clearDanmaku() {
+    const layer = $('danmaku-layer');
+    if (layer) layer.innerHTML = '';
+    laneFreeAt = new Array(DM_LANES).fill(0);
+  }
+
+  /* ------------------------------------------------------------- confetti */
+  const CONFETTI_COLORS = ['#ffd166', '#ff6b6b', '#4ecdc4', '#a78bfa', '#f472b6', '#60a5fa', '#bef264', '#fb923c'];
+
+  function burstConfetti() {
+    const stage = $('stage');
+    if (!stage) return;
+    for (let i = 0; i < 72; i++) {
+      const el = document.createElement('div');
+      el.className = 'confetti-piece';
+      el.style.left = Math.random() * 100 + '%';
+      el.style.background = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+      el.style.animationDuration = (2.2 + Math.random() * 2.4) + 's';
+      el.style.animationDelay = (Math.random() * 0.7) + 's';
+      el.style.width = (7 + Math.random() * 8) + 'px';
+      el.style.height = (11 + Math.random() * 10) + 'px';
+      stage.appendChild(el);
+      setTimeout(() => el.remove(), 5600);
+    }
+  }
+
+  /* ---------------------------------------------------------------- toast */
+  function toast(text) {
+    const t = $('toast');
+    if (!t) return;
+    t.textContent = text;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+  }
+
+  /* ---------------------------------------------------------------- modal */
+  function showPinModal(err) {
+    $('pinModal').classList.remove('hidden');
+    $('pinError').textContent = err || '';
+    setTimeout(() => $('pinInput').focus(), 30);
+  }
+  $('pinSubmit').onclick = () => {
+    const v = $('pinInput').value.trim();
+    if (!v) return;
+    pin = v;
+    sessionStorage.setItem('qrr_host_pin', v);
+    joinHost();
+  };
+  $('pinInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('pinSubmit').click();
+  });
+
+  /* -------------------------------------------------------------- buttons */
+  $('btnDanmakuToggle').onclick = () => {
+    if (!state) return;
+    sendAction('danmaku_toggle', { enabled: !state.danmakuEnabled });
+  };
+  $('btnDanmakuClear').onclick = () => {
+    clearDanmaku();
+    sendAction('danmaku_clear', {});
+  };
+  $('btnFullscreen').onclick = () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  };
+  $('btnClearGame').onclick = () => {
+    if (!state || !state.game) return;
+    const active = !['idle', 'result', 'done'].includes(state.game.status);
+    if (active && !confirm('진행 중인 게임을 멈추고 첫 화면(QR)으로 돌아갈까요?')) return;
+    sendAction('clear_game', {});
+  };
+  $('btnResetScores').onclick = () => {
+    if (!state) return;
+    if (!confirm('모든 참가자의 점수를 0점으로 초기화할까요?')) return;
+    sendAction('reset_scores', {});
+  };
+
+  /* ---------------------------------------------------------------- clock */
+  function tickClock() {
+    const d = new Date();
+    setText('clock', `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+  }
+  tickClock();
+  setInterval(tickClock, 1000);
+  setInterval(tickTimers, 100);
+  window.addEventListener('resize', () => { /* 레인 위치는 다음 메시지부터 새 크기로 계산 */ });
+
+  // footer QR
+  $('footerQr').src = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
+
+  // (점검용) 개발자도구에서 연결 상태를 확인할 때 사용
+  window.__qrr = { getSocket: () => socket, getState: () => state };
+})();

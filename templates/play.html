@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#120c2e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>🎉 QR 레크리에이션 — 참가</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/play.css') }}">
+</head>
+<body class="play-body">
+<div id="play-app" class="play-app">
+
+  <!-- 1) 입장 화면 -->
+  <section id="view-join" class="view-join">
+    <div class="join-glow"></div>
+    <div class="join-logo">🎉</div>
+    <h1 class="join-title">QR 레크리에이션</h1>
+    <p class="join-sub">닉네임만 입력하면 바로 참여!<br>앱 설치도, 로그인도 없어요.</p>
+
+    <div class="join-room-card">
+      <span>방 코드</span> <b id="joinRoomCode">----</b>
+      <span id="joinRoomState" class="join-room-state"></span>
+    </div>
+
+    <form id="joinForm" class="join-form" autocomplete="off">
+      <label class="sr-only" for="nickInput">닉네임</label>
+      <input id="nickInput" class="nick-input" type="text" maxlength="10" placeholder="닉네임 (최대 10자)"
+             enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="char-hint"><span id="nickCount">0</span>/10</div>
+      <button id="joinBtn" class="btn-join" type="submit">입장하기 🚀</button>
+    </form>
+    <div id="joinError" class="join-error" role="alert"></div>
+    <div id="connState" class="conn-state">🟢 연결됨</div>
+  </section>
+
+  <!-- 2) 참가 화면 -->
+  <section id="view-main" class="view-main hidden">
+    <header class="me-bar">
+      <div class="me-nick"><span class="me-emoji">🙋</span><b id="meNick">-</b></div>
+      <div class="me-scores">
+        <div class="me-score"><span>내 점수</span><b id="meScore">0</b></div>
+        <div class="me-rank"><span>내 등수</span><div class="me-rank-line"><b id="meRank">-</b><small>위</small></div><small class="me-total"><span id="meTotal">0</span>명 중</small></div>
+      </div>
+    </header>
+
+    <main id="playStage" class="play-stage"></main>
+
+    <footer class="danmaku-bar">
+      <div class="dm-row">
+        <span class="dm-icon">📣</span>
+        <label class="sr-only" for="dmInput">전광판에 보낼 메시지</label>
+        <input id="dmInput" class="dm-input" type="text" maxlength="30" placeholder="무대에 한마디!"
+               enterkeyhint="send" autocomplete="off">
+        <button id="dmSend" class="dm-send" type="button">보내기</button>
+      </div>
+      <div class="dm-meta">
+        <span id="dmCount">0/30</span>
+        <span id="dmCooldown" class="dm-cooldown"></span>
+        <span id="dmEnabled"></span>
+      </div>
+    </footer>
+
+    <div id="toast" class="toast"></div>
+    <div id="gainPop" class="gain-pop"></div>
+    <div id="confetti" class="confetti-layer"></div>
+  </section>
+
+  <div id="reconnectBar" class="reconnect-bar hidden">📡 연결이 끊겼어요. 다시 연결하는 중...</div>
+</div>
+
+<script src="{{ url_for('static', filename='vendor/socket.io.min.js') }}"></script>
+<script>window.__BOOT__ = {{ boot|tojson }};</script>
+<script src="{{ url_for('static', filename='js/play.js') }}"></script>
+</body>
+</html>

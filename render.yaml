@@ -1,0 +1,19 @@
+# 🎮 QR 레크리에이션 — Render.com 무료 티어 원클릭 배포 설정 (Blueprint)
+# 사용법: Render 대시보드 → New + → Blueprint → 이 저장소 선택 → Apply
+# 자세한 단계는 README.md 의 "② 인터넷에 무료로 올리기" 를 참고하세요.
+services:
+  - type: web
+    name: qr-recreation
+    runtime: docker
+    plan: free
+    region: singapore          # 한국에서 가까운 리전 (원하면 oregon / frankfurt 등으로 변경)
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz  # 무료 티어 슬립 방지/상태 체크용
+    autoDeploy: true
+    envVars:
+      - key: ROOM_CODE
+        value: "4829"          # 기본 방 코드 (QR에 들어갈 /play?room=4829)
+      # 선택: 배포 주소를 직접 고정하고 싶을 때만 Render 대시보드 →
+      #       Environment 탭에서 PUBLIC_URL (예: https://qr-recreation.onrender.com) 을 추가하세요.
+      #       (비워 두면 Render가 넘겨주는 X-Forwarded-* 헤더로 https 주소를 자동 인식합니다.)
+      # 선택: MC 화면(/host)에 비밀번호를 걸려면 HOST_PIN=1234 처럼 추가하세요.

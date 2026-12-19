@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070a1a">
+  <title>🎮 QR 레크리에이션 — 무대 전광판</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/host.css') }}">
+</head>
+<body>
+<div id="host-app" class="host-app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-emoji">🎮</span>
+      <span class="brand-name">QR 레크리에이션</span>
+    </div>
+    <div class="room-badge">방 코드 <b id="topRoomCode">----</b></div>
+    <div class="top-stats">
+      <span class="stat"><span id="connDot" class="dot"></span>접속 <b id="onlineCount">0</b>명</span>
+      <span class="stat muted">누적 <b id="totalCount">0</b>명</span>
+      <span class="stat clock" id="clock">--:--</span>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost" id="btnDanmakuToggle" type="button">💬 탄막 ON</button>
+      <button class="btn ghost" id="btnDanmakuClear" type="button">🧹 탄막 지우기</button>
+      <button class="btn ghost" id="btnFullscreen" type="button">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stage" id="stage" aria-live="polite"></section>
+
+    <aside class="sidebar">
+      <section class="panel lb-panel">
+        <h2 class="panel-title">🏆 실시간 순위</h2>
+        <ol id="leaderboard" class="lb-list"></ol>
+      </section>
+
+      <section class="panel game-panel">
+        <h2 class="panel-title">🎮 게임 선택</h2>
+        <div id="gameGrid" class="game-grid"></div>
+      </section>
+
+      <section class="panel ctrl-panel">
+        <div class="ctrl-head">
+          <h2 class="panel-title">🕹 진행 컨트롤</h2>
+          <span id="currentGameTag" class="tag"></span>
+        </div>
+        <div id="optionRow" class="option-row"></div>
+        <div id="controls" class="controls"></div>
+        <div class="ctrl-foot">
+          <button class="btn tiny ghost" id="btnClearGame" type="button">게임 선택 해제</button>
+          <button class="btn tiny danger" id="btnResetScores" type="button">점수 초기화</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <div class="mini-qr">
+      <div class="mini-qr-img"><img id="footerQr" alt="참가 QR 코드"></div>
+      <div class="mini-qr-text">
+        <span class="mini-label">📱 참가 QR</span>
+        <b id="footerCode">----</b>
+      </div>
+    </div>
+    <div class="names-strip">
+      <span class="names-label">👥 참가자</span>
+      <div class="names-viewport"><div id="namesTrack" class="names-track"></div></div>
+    </div>
+  </footer>
+
+  <div id="danmaku-layer" class="danmaku-layer" aria-hidden="true"></div>
+  <div id="toast" class="toast"></div>
+
+  <div id="pinModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-emoji">🔐</div>
+      <h3>MC 비밀번호(PIN)</h3>
+      <p>무대 화면에 들어가려면 PIN을 입력해 주세요.</p>
+      <input id="pinInput" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off">
+      <div class="modal-actions">
+        <button id="pinSubmit" class="btn primary" type="button">입장</button>
+      </div>
+      <div id="pinError" class="modal-error"></div>
+    </div>
+  </div>
+
+  <div id="reconnectBar" class="reconnect-bar hidden">📡 서버와 연결이 끊겼어요. 다시 연결하는 중...</div>
+</div>
+
+<script src="{{ url_for('static', filename='vendor/socket.io.min.js') }}"></script>
+<script>window.__BOOT__ = {{ boot|tojson }};</script>
+<script src="{{ url_for('static', filename='js/host.js') }}"></script>
+</body>
+</html>
