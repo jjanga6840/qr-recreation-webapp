@@ -767,6 +767,7 @@
     connectSocket();
     $('dmInput').addEventListener('input', updateDmCount);
     $('dmInput').addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;   // 한글 조합 중 Enter는 글자 확정용
       if (e.key === 'Enter') { e.preventDefault(); sendDanmaku(); }
     });
     $('dmSend').addEventListener('click', sendDanmaku);

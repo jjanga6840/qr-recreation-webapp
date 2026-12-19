@@ -614,7 +614,7 @@
     el.appendChild(nick);
     el.appendChild(txt);
     el.style.color = msg.color || '#ffd166';
-    el.style.animationPlayState = 'paused';
+    el.style.animationName = 'none';   // 폭을 재는 동안에는 애니메이션을 시작하지 않음
     layer.appendChild(el);
 
     const now = performance.now();
@@ -633,11 +633,11 @@
 
     el.style.top = laneTop(lane) + 'px';
     el.style.setProperty('--dm-dist', `-${dist}px`);
+    // 애니메이션 이름은 길이(duration)·시작 지연(delay)을 먼저 정한 뒤 붙인다.
+    // 이름을 먼저 붙이면 기본 0s 애니메이션이 곧바로 끝나 animationend → remove() 로 사라진다.
     el.style.animationDuration = dur + 'ms';
-
-    const kick = () => { el.style.animationPlayState = 'running'; };
-    if (startAt > now) setTimeout(kick, startAt - now);
-    else requestAnimationFrame(() => requestAnimationFrame(kick));
+    el.style.animationDelay = Math.max(0, startAt - now) + 'ms';
+    el.style.animationName = 'dm-move';
 
     laneFreeAt[lane] = startAt + dur + 120;   // 줄(레인)이 빌 때까지 다음 메시지는 기다림
     el.addEventListener('animationend', () => el.remove());
