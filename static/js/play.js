@@ -393,13 +393,14 @@
       const g = state.game;
       if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
     }
-    if (key.includes('|lucky_run|done') || key.includes('|call_puppy|done') || key.includes('|kart_race|done') || key.includes('|snowball_fight|done')) {
+    if (key.includes('|lucky_run|done') || key.includes('|call_puppy|done') || key.includes('|kart_race|done') || key.includes('|snowball_fight|done') || key.includes('|bowling|done')) {
       const g = state.game;
       if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
     }
     if (!key.includes('|lucky_draw|') && !key.includes('|lucky_run|') && !key.includes('|call_puppy|')
-      && !key.includes('|kart_race|') && !key.includes('|snowball_fight|')) confettiFired = false;
+      && !key.includes('|kart_race|') && !key.includes('|snowball_fight|') && !key.includes('|bowling|')) confettiFired = false;
     if (!key.includes('|call_puppy|measuring')) stopPuppyAudio();
+    if (key.includes('|bowling|')) { pbThrowPending = false; pbResetMotion(); }
   }
 
   function mountPlayStage() {
@@ -408,6 +409,7 @@
     if (!g) { stage.innerHTML = waitingSkeleton(null); return; }
     if (g.status === 'idle') {
       if (g.id === 'kart_race') { stage.innerHTML = kartIdleView(g); bindKartIdle(g); return; }
+      if (g.id === 'bowling') { stage.innerHTML = bowlingIdleView(g); return; }
       stage.innerHTML = waitingSkeleton(g); return;
     }
     switch (g.id) {
@@ -425,6 +427,7 @@
         else { stage.innerHTML = kartRunView(g); bindKartRun(g); }
         break;
       case 'snowball_fight': stage.innerHTML = snowballView(g); bindSnowball(g); break;
+      case 'bowling': stage.innerHTML = bowlingView(g); bindBowling(g); break;
       default: stage.innerHTML = genericView(g); bindGeneric(g); break;
     }
   }
@@ -1644,6 +1647,417 @@
     btn.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  /* ---- 🎳 볼링 ---- */
+  let pbSeenSeq = null;
+  let pbThrowPending = false;
+  const pbMotion = { enabled: false, armed: false, armedAt: 0, peak: 0, peakDx: 0, peakAt: 0, grav: { x: 0, y: 0, z: 0 }, calib: 0, handler: null };
+
+  function bowlingIdleView(g) {
+    const s = g.state || {};
+    const tf = s.totalFrames || 3;
+    const max = s.maxTotal || tf * 30;
+    return `<div class="p-stage-view p-bowling pb-idle">
+      <div class="pb-idle-hero">
+        <div class="pb-idle-ball"><i></i><i></i><i></i></div>
+        <div class="pb-idle-title">🎳 볼링</div>
+        <div class="pb-idle-sub">폰을 볼링공처럼 휘둘러<br>스트라이크를 날려라!</div>
+        <div class="pb-idle-rules">
+          <span><b>${tf}프레임</b></span><span>스트라이크 <b>30점</b></span><span>스페어 <b>20점</b></span><span>만점 <b>${max}점</b></span>
+        </div>
+        <div class="pb-idle-tip">📱 폰을 꽉 잡고 휘두르거나, 위로 쓸어올려 투구!</div>
+        <div class="p-waiting-pill">⏳ MC가 시작 버튼을 누르면 시작돼요!</div>
+      </div>
+    </div>`;
+  }
+
+  function bowlingView(g) {
+    if (g.status === 'done' || g.status === 'result') return bowlingDoneView(g);
+    const s = g.state || {};
+    const meS = g.me || {};
+    const lane = meS.lane || {};
+    const tf = s.totalFrames || 3;
+    return `<div class="p-stage-view p-bowling" id="pbRoot" style="--pb:${esc(lane.color || '#38bdf8')};--pbtc:${esc(lane.textColor || '#111527')}">
+      <div class="pb-head">
+        <span class="pb-lane" id="pbLaneName"><i class="pb-dot"></i>${esc(lane.name || g.name)}</span>
+        <span class="pb-frame" id="pbFrameTag">FRAME ${Math.max(1, s.frame || 1)} / ${tf}</span>
+      </div>
+      <div class="pb-scores" id="pbScores"></div>
+      <div class="pb-pins-row">
+        <div class="pb-pins" id="pbPinMap" aria-label="남은 핀"></div>
+        <div class="pb-pin-info">
+          <div class="pb-pin-left"><b id="pbStandCount">10</b><span>핀 남음</span></div>
+          <div class="pb-ball-tag" id="pbBallTag">1구 차례</div>
+        </div>
+        <div class="pb-timer" id="pbTimer">--</div>
+      </div>
+      <div class="pb-play" id="pbPlay">
+        <div class="pb-arena" id="pbArena">
+          <div class="pb-arena-lane"></div>
+          <div class="pb-aim-arrow" id="pbAimArrow"></div>
+          <div class="pb-swipe-ball" id="pbSwipeBall"><i></i><i></i><i></i></div>
+          <div class="pb-arena-hint" id="pbArenaHint">위로 쓸어올려 투구!</div>
+          <div class="pb-safety">📱 폰을 꽉 잡고 휘두르세요!</div>
+          <div class="pb-lock" id="pbLock"><span class="pb-lock-ico">🎳</span><b id="pbLockText">공이 굴러가는 중...</b></div>
+        </div>
+        <div class="pb-meters">
+          <div class="pb-power" id="pbPower"><div class="pb-power-sweet"></div><div class="pb-power-fill" id="pbPowerFill"></div><span class="pb-meter-cap">파워</span><b id="pbPowerPct">0%</b></div>
+          <div class="pb-spin"><div class="pb-spin-mid"></div><div class="pb-spin-needle" id="pbSpinNeedle"></div><span class="pb-meter-cap">방향</span></div>
+        </div>
+        <div class="pb-feedback" id="pbFeedback"></div>
+        <div class="pb-actions">
+          <button class="pb-motion-btn" id="pbMotionBtn" type="button">🎯 센서로 볼링 치기</button>
+        </div>
+        <div class="pb-hint">스트라이크 <b>30점</b> · 스페어 <b>20점</b> · 스트라이크는 파워 60%↑ 정면!</div>
+      </div>
+      <div class="pb-phase" id="pbPhase">
+        <div class="pb-phase-ring"><b id="pbPhaseNum">3</b></div>
+        <div class="pb-phase-title" id="pbPhaseTitle">FRAME 1 · 투구 준비!</div>
+        <div class="pb-phase-sub" id="pbPhaseSub">📱 폰을 꽉 잡고 기다려 주세요!</div>
+      </div>
+    </div>`;
+  }
+
+  function pbFrameMarksHtml(frames) {
+    return (frames || []).map((f) => {
+      const m = (f && f.marks) || (Array.isArray(f) ? f : []);
+      const str = Array.isArray(m) ? m.join('') : String(m || '');
+      const cls = str.includes('X') ? 'x' : str.includes('/') ? 'sp' : '';
+      return `<span class="pb-fbox ${cls}">${esc(str || '·')}</span>`;
+    }).join('');
+  }
+
+  function bowlingDoneView(g) {
+    const s = g.state || {};
+    const meS = g.me || {};
+    const lane = meS.lane || {};
+    const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+    const wt = s.winnerTeam;
+    if (meS.won) {
+      return `<div class="p-stage-view p-center p-bowling-done pb-won">
+        <div class="pbw-trophy">🏆</div>
+        <div class="pbw-title">${wt && s.mode === 'team' ? `${esc(wt.name)} 우승!` : '볼링 1위! 🎉'}</div>
+        <div class="pbw-frames">${pbFrameMarksHtml(lane.frames)}</div>
+        <div class="pbw-total"><b>${meS.total ?? 0}</b>점 <small>/ ${s.maxTotal || 90}점</small></div>
+        <div class="p-sub">${s.mvp && s.mode === 'team' ? `MVP ${esc(s.mvp.nickname)} · ` : ''}축하합니다! 🎉</div>
+      </div>`;
+    }
+    const chips = (s.results || []).slice(0, 3).map((r) => `<span class="plw-chip">${medals[r.rank] || r.rank + '위'} ${esc(r.name)} ${r.total}점</span>`).join('');
+    return `<div class="p-stage-view p-center p-bowling-done">
+      <div class="p-emoji">🎳</div>
+      <div class="p-title">${meS.rank ? `${meS.rank}위! ${meS.total ?? 0}점` : '볼링 끝!'}</div>
+      <div class="pbw-frames">${pbFrameMarksHtml(lane.frames)}</div>
+      <div class="p-sub">${s.mode === 'team' && lane.name ? `${esc(lane.name)} · ` : ''}${meS.myThrows || 0}구 투구<br>${chips || '이번엔 결과가 없어요 😅'}</div>
+    </div>`;
+  }
+
+  function bowlingScoresHtml(lane, s) {
+    const tf = s.totalFrames || 3;
+    const frames = lane.frames || [];
+    const curIdx = lane.frameIndex != null ? lane.frameIndex : Math.max(0, (s.frame || 1) - 1);
+    let boxes = '';
+    for (let i = 0; i < tf; i++) {
+      const fr = frames[i] || { marks: [] };
+      const marks = fr.marks || [];
+      const str = marks.join('');
+      const cls = (str.includes('X') ? 'x ' : str.includes('/') ? 'sp ' : '') + (fr.done ? 'done ' : '') + (i === curIdx ? 'cur' : '');
+      boxes += `<div class="pb-sbox ${cls}"><span class="pb-smark">${esc(str || (i === curIdx ? '·' : ''))}</span><span class="pb-sscore">${fr.score != null ? fr.score : ''}</span></div>`;
+    }
+    return `${boxes}<div class="pb-stotal"><span>총점</span><b>${lane.total ?? 0}</b><small>/${s.maxTotal || tf * 30}</small></div>`;
+  }
+
+  function bowlingPinMapHtml(standing, color) {
+    const rows = [[6, 7, 8, 9], [3, 4, 5], [1, 2], [0]];
+    return rows.map((row) => `<div class="pb-pinrow">${row.map((i) => `<span class="pb-pin ${standing[i] ? 'up' : 'down'}" title="${i + 1}번 핀">${i + 1}</span>`).join('')}</div>`).join('');
+  }
+
+  function pbRollText(r) {
+    if (r.strike) return ['fb-strike', `💥 STRIKE! +${r.frameScore ?? 30}점`];
+    if (r.spare) return ['fb-spare', `✨ SPARE! +${r.frameScore ?? 20}점`];
+    if (r.gutter) return ['fb-gutter', r.ball === 2 ? `💧 거터... ${r.frameScore ?? 0}점` : '💧 거터! 공이 홈에 빠졌어요'];
+    if (r.label === 'MISS' || r.knockedCount === 0) return ['fb-gutter', r.ball === 2 ? `😅 아쉽게 0핀... ${r.frameScore ?? 0}점` : '😅 핀을 맞히지 못했어요!'];
+    if (r.ball === 1) return ['fb-pin', `🎳 ${r.knockedCount}핀! 2구 차례! (남은 핀 ${r.remaining ?? '?'}개)`];
+    return ['fb-pin', `🎳 ${r.knockedCount}핀! 프레임 완료 (${r.frameScore ?? 0}점)`];
+  }
+
+  function pbShowRollFeedback(r) {
+    const fb = $('pbFeedback');
+    if (!fb) return;
+    let [cls, txt] = pbRollText(r);
+    if (r.token && me && r.token !== me.token && r.nickname) txt = `${r.nickname} 투구 · ${txt}`;
+    fb.className = 'pb-feedback show ' + cls;
+    void fb.offsetWidth;
+    fb.textContent = txt;
+  }
+
+  function pbCanThrow() {
+    const g = state && state.game;
+    if (!g || g.id !== 'bowling' || g.status !== 'running') return false;
+    const s = g.state || {}, meS = g.me || {}, lane = meS.lane || {};
+    if ((s.phase || 'play') !== 'play') return false;
+    if (meS.reason === 'no_team' || meS.reason === 'idle' || meS.reason === 'done') return false;
+    if (lane.frameDone) return false;
+    if (lane.lockedUntil && serverNow() < lane.lockedUntil) return false;
+    return true;
+  }
+
+  function pbResetMotion() {
+    pbMotion.armed = false;
+    const fill = $('pbPowerFill'); if (fill) fill.style.width = '0%';
+    setText('pbPowerPct', '0%');
+    const needle = $('pbSpinNeedle'); if (needle) needle.style.left = '50%';
+    const pw = $('pbPower'); if (pw) pw.classList.remove('sweet');
+    setText('pbArenaHint', '위로 쓸어올려 투구!');
+    pbPaintMotionBtn();
+  }
+
+  function pbPaintMotionBtn() {
+    const btn = $('pbMotionBtn');
+    if (!btn) return;
+    btn.classList.toggle('on', pbMotion.enabled);
+    btn.classList.toggle('armed', pbMotion.armed);
+    if (!pbMotion.enabled) btn.textContent = '🎯 센서로 볼링 치기';
+    else if (pbMotion.armed) btn.textContent = '✅ 휘두르세요!! (눌러서 취소)';
+    else btn.textContent = '🏁 준비! 누르고 휘두르기';
+  }
+
+  async function pbMotionTap() {
+    if (pbMotion.enabled && pbMotion.armed) { pbResetMotion(); return; }
+    if (!pbMotion.enabled) {
+      if (typeof window.DeviceMotionEvent === 'undefined') { toast('이 브라우저는 센서를 지원하지 않아요. 위로 쓸어올려 투구하세요!'); return; }
+      try {
+        if (typeof window.DeviceMotionEvent.requestPermission === 'function') {
+          const perm = await window.DeviceMotionEvent.requestPermission();
+          if (perm !== 'granted') { toast('센서 권한이 거부됐어요. 위로 쓸어올려 투구하세요!'); return; }
+        }
+      } catch (err) { toast('센서를 켤 수 없어요. 위로 쓸어올려 투구하세요!'); return; }
+      pbMotion.handler = pbHandleMotion;
+      window.addEventListener('devicemotion', pbMotion.handler);
+      pbMotion.enabled = true;
+      pbMotion.grav = { x: 0, y: 0, z: 0 };
+      pbMotion.calib = 0;
+    }
+    if (!pbCanThrow()) { toast('지금은 준비할 수 없어요! 잠시 후 다시 눌러 주세요'); return; }
+    pbMotion.armed = true;
+    pbMotion.armedAt = performance.now();
+    pbMotion.peak = 0; pbMotion.peakDx = 0; pbMotion.peakAt = 0;
+    if (navigator.vibrate) { try { navigator.vibrate(20); } catch (e) { /* ignore */ } }
+    setText('pbArenaHint', '휘두르세요!! 🎳');
+    pbPaintMotionBtn();
+    const fb = $('pbFeedback'); if (fb) fb.classList.remove('show');
+  }
+
+  function pbHandleMotion(e) {
+    const a = e.accelerationIncludingGravity || e.acceleration;
+    if (!a || a.x == null) return;
+    const g = pbMotion.grav;
+    if (!pbMotion.calib) { g.x = a.x; g.y = a.y; g.z = a.z; pbMotion.calib = 1; return; }
+    g.x += (a.x - g.x) * 0.08; g.y += (a.y - g.y) * 0.08; g.z += (a.z - g.z) * 0.08;
+    const dx = a.x - g.x, dy = a.y - g.y, dz = a.z - g.z;
+    const m = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!pbMotion.armed) return;
+    const nowP = performance.now();
+    if (m > pbMotion.peak) { pbMotion.peak = m; pbMotion.peakDx = dx; pbMotion.peakAt = nowP; }
+    const pct = Math.max(0, Math.min(1, (pbMotion.peak - 6) / 19));
+    const fill = $('pbPowerFill'); if (fill) fill.style.width = (pct * 100).toFixed(1) + '%';
+    setText('pbPowerPct', Math.round(pct * 100) + '%');
+    const needle = $('pbSpinNeedle'); if (needle) needle.style.left = (50 + Math.max(-1, Math.min(1, (pbMotion.peakDx / Math.max(pbMotion.peak, 1)) * 2.4)) * 46).toFixed(1) + '%';
+    const pw = $('pbPower'); if (pw) pw.classList.toggle('sweet', pct >= .6);
+    if (pbMotion.peak >= 9.5 && (m < pbMotion.peak * 0.6 || nowP - pbMotion.peakAt > 110 || pbMotion.peak > 26)) {
+      const peak = pbMotion.peak, pdx = pbMotion.peakDx;
+      pbMotion.armed = false;
+      pbPaintMotionBtn();
+      pbResetMotion();
+      const power = Math.max(0.05, Math.min(1, (peak - 6) / 19));
+      const spin = Math.max(-1, Math.min(1, (pdx / Math.max(peak, 1)) * 2.4));
+      pbEmitThrow(power, spin, 'motion');
+    }
+  }
+
+  function pbEmitThrow(power, spin, source) {
+    if (!pbCanThrow()) { toast('지금은 투구할 수 없어요! 잠시만요'); return; }
+    if (pbThrowPending) return;
+    pbThrowPending = true;
+    if (navigator.vibrate) { try { navigator.vibrate(source === 'motion' ? [25, 30, 45] : 25); } catch (e) { /* ignore */ } }
+    const fb = $('pbFeedback');
+    if (fb) { fb.className = 'pb-feedback show fb-rolling'; fb.textContent = '🎳 공이 굴러갑니다...'; }
+    const p = Math.round(Math.max(0, Math.min(1, power)) * 1000) / 1000;
+    const sp = Math.round(Math.max(-1, Math.min(1, spin)) * 1000) / 1000;
+    socket.emit('player:input', { type: 'throw', power: p, spin: sp, source }, (res) => {
+      pbThrowPending = false;
+      if (!res) { toast('전송 실패! 다시 시도해 주세요'); return; }
+      if (res.ok) {
+        pbShowRollFeedback(res);
+        if (res.strike) { if (navigator.vibrate) { try { navigator.vibrate([35, 45, 35, 45, 110]); } catch (e) { /* ignore */ } } }
+        else if (res.spare) { if (navigator.vibrate) { try { navigator.vibrate([25, 35, 70]); } catch (e) { /* ignore */ } } }
+        else if (navigator.vibrate) { try { navigator.vibrate(40); } catch (e) { /* ignore */ } }
+      } else {
+        if (fb) fb.classList.remove('show');
+        toast(res.message || '투구할 수 없어요');
+      }
+    });
+  }
+
+  function pbRefreshControls() {
+    const root = $('pbRoot'); if (!root) return;
+    const g = state && state.game;
+    if (!g || g.id !== 'bowling' || g.status !== 'running') return;
+    const s = g.state || {}, meS = g.me || {}, lane = meS.lane || {};
+    const phase = s.phase || 'play';
+    const now = serverNow();
+    const can = pbCanThrow();
+    const locked = phase === 'play' && !can && !lane.frameDone && meS.reason !== 'no_team' && lane.lockedUntil && now < lane.lockedUntil;
+    root.classList.toggle('pb-canthrow', can);
+    root.classList.toggle('pb-rolling', !!locked);
+    const lock = $('pbLock'), lt = $('pbLockText');
+    if (lock) lock.classList.toggle('show', phase === 'play' && !can);
+    if (phase === 'play' && !can && lt) {
+      let txt = '잠시만요...';
+      if (meS.reason === 'no_team') txt = '먼저 내 팀을 골라 주세요!';
+      else if (lane.frameDone) txt = s.mode === 'team' ? '우리 팀 프레임 완료! ✓ 팀원을 기다려요' : '이번 프레임 완료! ✓ 다음 프레임을 기다려요';
+      else if (locked) txt = `🎳 공이 굴러가는 중... ${Math.max(0, Math.ceil((lane.lockedUntil - now) / 1000))}초`;
+      if (lt.textContent !== txt) lt.textContent = txt;
+    }
+    const arena = $('pbArena'); if (arena) arena.classList.toggle('disabled', !can);
+    const btn = $('pbMotionBtn'); if (btn) btn.disabled = !can && !pbMotion.armed;
+  }
+
+  function bowlingTick() {
+    const g = state && state.game;
+    if (!g || g.id !== 'bowling' || g.status !== 'running') return;
+    const s = g.state || {};
+    const phase = s.phase || 'play';
+    const now = serverNow();
+    if (phase === 'countdown' && s.countdownEndsAt) {
+      const remain = Math.max(0, s.countdownEndsAt - now);
+      setText('pbPhaseNum', Math.max(1, Math.min(3, Math.ceil(remain / 1000))));
+    } else if (phase === 'play' && s.frameEndsAt) {
+      const remain = Math.max(0, s.frameEndsAt - now);
+      setText('pbTimer', Math.max(0, Math.ceil(remain / 1000)) + '초');
+    }
+    if (pbMotion.armed && performance.now() - pbMotion.armedAt > 9000) { pbResetMotion(); }
+    pbRefreshControls();
+  }
+
+  function updateBowling(g) {
+    const root = $('pbRoot'); if (!root) return;
+    const s = g.state || {}, meS = g.me || {}, lane = meS.lane || {};
+    const phase = s.phase || 'play';
+    root.dataset.phase = phase;
+    const tf = s.totalFrames || 3;
+    root.style.setProperty('--pb', lane.color || '#38bdf8');
+    root.style.setProperty('--pbtc', lane.textColor || '#111527');
+    const ln = $('pbLaneName');
+    if (ln) ln.innerHTML = `<i class="pb-dot"></i>${esc(lane.name || g.name)}${s.mode === 'team' ? ' <small>팀 레인</small>' : ''}`;
+    setText('pbFrameTag', `FRAME ${Math.max(1, s.frame || 1)} / ${tf}`);
+    const scEl = $('pbScores');
+    if (scEl) {
+      const html = bowlingScoresHtml(lane, s);
+      if (scEl.dataset.html !== html) { scEl.innerHTML = html; scEl.dataset.html = html; }
+    }
+    const pm = $('pbPinMap');
+    if (pm) {
+      const html = bowlingPinMapHtml(lane.standing || [], lane.color);
+      if (pm.dataset.html !== html) { pm.innerHTML = html; pm.dataset.html = html; }
+    }
+    setText('pbStandCount', lane.standingCount ?? 10);
+    setText('pbBallTag', lane.frameDone ? '프레임 완료 ✓' : (lane.ball === 2 ? '2구 차례 · 스페어 도전!' : '1구 차례'));
+    if (lane.lastRoll && lane.lastRoll.seq !== pbSeenSeq) {
+      pbSeenSeq = lane.lastRoll.seq;
+      pbShowRollFeedback(lane.lastRoll);
+    }
+    const ph = $('pbPhase');
+    if (ph) {
+      if (phase === 'countdown') {
+        setText('pbPhaseTitle', `FRAME ${s.frame || 1} · 투구 준비!`);
+        setText('pbPhaseSub', s.mode === 'team' ? '각 팀 레인에서 누구나 투구!' : '📱 폰을 꽉 잡고 기다려 주세요!');
+        ph.classList.remove('between');
+      } else if (phase === 'between') {
+        const fin = (s.frame || 1) >= tf;
+        setText('pbPhaseTitle', `FRAME ${s.frame} 완료!`);
+        setText('pbPhaseSub', fin ? '결과 집계 중... 잠시만요!' : `잠시 후 FRAME ${(s.frame || 0) + 1} 시작! · 현재 ${lane.total ?? 0}점`);
+        ph.classList.add('between');
+      }
+    }
+    pbPaintMotionBtn();
+    pbRefreshControls();
+  }
+
+  function bindBowling(g) {
+    if (g.status !== 'running') return;
+    const root = $('pbRoot'); if (!root) return;
+    const meS = g.me || {}, lane = meS.lane || {};
+    pbSeenSeq = (lane.lastRoll && lane.lastRoll.seq) || null;
+    pbThrowPending = false;
+    pbMotion.armed = false;
+    updateBowling(g);
+    const arena = $('pbArena');
+    if (!arena) return;
+    let drag = null;
+    const fullDist = () => Math.max(120, arena.clientHeight * 0.66);
+    function paintPreview() {
+      if (!drag) return;
+      const pct = Math.max(0, Math.min(1, drag.dy / fullDist()));
+      const spin = Math.max(-1, Math.min(1, drag.dx / 70));
+      const fill = $('pbPowerFill'), ball = $('pbSwipeBall'), arrow = $('pbAimArrow'), needle = $('pbSpinNeedle');
+      if (fill) fill.style.width = (pct * 100).toFixed(1) + '%';
+      setText('pbPowerPct', Math.round(pct * 100) + '%');
+      if (ball) ball.style.transform = `translate(-50%,-50%) translate(${(spin * 26).toFixed(1)}px, ${(-pct * Math.max(80, arena.clientHeight - 110)).toFixed(1)}px) scale(${(1 + pct * .22).toFixed(2)})`;
+      if (arrow) { arrow.style.opacity = pct > .05 ? 1 : .5; arrow.style.transform = `translateX(-50%) rotate(${(spin * 12).toFixed(1)}deg)`; arrow.style.height = (50 + pct * 95).toFixed(0) + 'px'; }
+      if (needle) needle.style.left = (50 + spin * 46).toFixed(1) + '%';
+      const pw = $('pbPower'); if (pw) pw.classList.toggle('sweet', pct >= .6);
+    }
+    function resetPreview() {
+      const fill = $('pbPowerFill'), ball = $('pbSwipeBall'), needle = $('pbSpinNeedle'), arrow = $('pbAimArrow');
+      if (fill) fill.style.width = '0%';
+      setText('pbPowerPct', '0%');
+      if (ball) ball.style.transform = 'translate(-50%,-50%)';
+      if (needle) needle.style.left = '50%';
+      if (arrow) { arrow.style.opacity = .5; arrow.style.transform = 'translateX(-50%)'; arrow.style.height = '50px'; }
+      const pw = $('pbPower'); if (pw) pw.classList.remove('sweet');
+      setText('pbArenaHint', '위로 쓸어올려 투구!');
+    }
+    arena.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (pbMotion.armed) { toast('휘두르세요! (버튼을 누르면 스와이프로 전환)'); return; }
+      if (!pbCanThrow()) { toast('지금은 투구할 수 없어요! 잠시만요'); return; }
+      e.preventDefault();
+      drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, dx: 0, dy: 0, t0: performance.now() };
+      try { arena.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      arena.classList.add('dragging');
+      const fb = $('pbFeedback'); if (fb) fb.classList.remove('show');
+      paintPreview();
+    });
+    arena.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      e.preventDefault();
+      drag.dx = e.clientX - drag.sx;
+      drag.dy = Math.max(0, drag.sy - e.clientY);
+      paintPreview();
+    });
+    const endDrag = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (e.cancelable) e.preventDefault();
+      const d = drag; drag = null;
+      arena.classList.remove('dragging');
+      resetPreview();
+      if (distTooSmall(d)) return;
+      let power = Math.max(0, Math.min(1, d.dy / fullDist()));
+      const dt = Math.max(1, performance.now() - d.t0);
+      if (dt < 300 && d.dy / dt > 0.9) power = Math.min(1, power + 0.22);
+      const spin = Math.max(-1, Math.min(1, d.dx / 70));
+      pbEmitThrow(power, spin, 'swipe');
+    };
+    const distTooSmall = (d) => {
+      if (d.dy < 26) { setText('pbArenaHint', '위로 길게 쓸어올려 투구!'); return true; }
+      return false;
+    };
+    arena.addEventListener('pointerup', endDrag);
+    arena.addEventListener('pointercancel', () => { drag = null; arena.classList.remove('dragging'); resetPreview(); });
+    arena.addEventListener('contextmenu', (e) => e.preventDefault());
+    const mb = $('pbMotionBtn');
+    if (mb) mb.onclick = () => pbMotionTap();
+  }
+
   /* ---- Generic plugin game ---- */
   function genericView(g) {
     return `<div class="p-stage-view p-generic">
@@ -1805,6 +2219,10 @@
       }
       return;
     }
+    if (g.id === 'bowling') {
+      if (g.status === 'running') updateBowling(g);
+      return;
+    }
     if (g.id === 'snowball_fight') {
       if (g.status === 'running') {
         setText('psbHits', meS.hits || 0);
@@ -1913,6 +2331,7 @@
         f.classList.toggle('warn', remain < 5000);
       }
     }
+    if (g.id === 'bowling') bowlingTick();
   }
 
   /* ------------------------------------------------------------- danmaku */

@@ -280,7 +280,7 @@ def test_players_and_games(port):
     check(res.get("ok") is True, "MC(host) 입장", str(res)[:100])
     hs = host.latest()
     ids = [g["id"] for g in hs.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"], "게임 11종 자동 등록", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"], "게임 12종 자동 등록", ids)
 
     section("3) 참가자 입장 · 닉네임 검증")
     p1, p2, p3 = Player(base), Player(base), Player(base)
@@ -1138,7 +1138,7 @@ def test_new_games_e2e(port):
     check(res.get("ok") is True, "신규 게임 방(ng01) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"], "무대 게임 목록 11종 자동 등록", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"], "무대 게임 목록 12종 자동 등록", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -1700,8 +1700,8 @@ def test_extra_games_e2e(port):
     check(res.get("ok") is True, "2차 신규 게임 방(ng03) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"],
-          "무대 게임 목록 11종(달리기 8 · 강아지 9 · 카트 10 · 눈싸움 11)", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"],
+          "무대 게임 목록 12종(달리기 8 · 강아지 9 · 카트 10 · 눈싸움 11 · 볼링 12)", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -2299,8 +2299,8 @@ def test_final_games_e2e(port):
     check(res.get("ok") is True, "3차 신규 게임 방(ng05) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight"],
-          "무대 게임 목록 11종(카트 order 10 · 눈싸움 order 11)", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"],
+          "무대 게임 목록 12종(카트 order 10 · 눈싸움 order 11 · 볼링 order 12)", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -2646,6 +2646,593 @@ def test_final_games_team(port):
     host.close()
 
 
+def test_unit_bowling():
+    section("21) 🎳 볼링 단위 검증 (결정적 투구 · 3프레임 90점 · 팀전/개인전)")
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from engine.room import Room
+    from games import index as gi
+    from games.bowling import (BowlingGame, resolve_roll, COUNTDOWN_SECONDS, FRAME_TIME_LIMIT,
+                               NEXT_FRAME_DELAY, ROLL_LOCK_SECONDS)
+
+    def new_room(names):
+        room = Room("unitb", lambda *a, **k: None)
+        ps = []
+        for i, n in enumerate(names):
+            p, err = room.add_player(n)
+            assert p is not None, err
+            room.attach_player(p, f"w{i}")
+            ps.append(p)
+        return room, ps
+
+    # --- 플러그인 메타
+    cls = gi.get_game_class("bowling")
+    check(cls is BowlingGame and cls.order == 12 and cls.id == "bowling", "볼링: 자동 등록 · id=bowling · order=12", cls)
+    check(cls.name == "볼링" and cls.emoji == "🎳" and cls.color == "#ffce63", "볼링: 이름·이모지·색", (cls.name, cls.emoji, cls.color))
+    check([g["id"] for g in gi.list_games()][-1] == "bowling", "볼링: 게임 목록 12번째(마지막)")
+
+    # --- 결정적 결과 (resolve_roll)
+    r_a = resolve_roll([True] * 10, 0.8, 0.0, 1)
+    r_b = resolve_roll([True] * 10, 0.8, 0.0, 1)
+    check(r_a == r_b and r_a["strike"] and r_a["knockedCount"] == 10 and r_a["label"] == "STRIKE",
+          "볼링: 같은 입력 → 항상 같은 결과 · 정면 파워 0.8 = STRIKE 10핀", r_a["knockedCount"])
+    sweet = [resolve_roll([True] * 10, p, s, 1)["strike"] for p in (0.60, 0.70, 0.85, 1.0) for s in (-0.20, -0.1, 0.0, 0.1, 0.20)]
+    check(all(sweet), "볼링: 스위트존(파워 0.60~1.0 · 각도 ±0.20)은 모두 STRIKE", sweet)
+    off = resolve_roll([True] * 10, 0.8, 0.35, 1)
+    check(not off["strike"] and 7 <= off["knockedCount"] <= 9 and len(off["knocked"]) == off["knockedCount"],
+          "볼링: 각도가 벗어나면(0.35) 스트라이크 실패 · 7~9핀", off["knockedCount"])
+    weak = resolve_roll([True] * 10, 0.1, 0.0, 1)
+    wild = resolve_roll([True] * 10, 0.8, 0.95, 1)
+    check(weak["gutter"] and weak["knockedCount"] == 0 and weak["label"] == "GUTTER" and not weak["strike"],
+          "볼링: 너무 약하면(power 0.1) 거터 0핀", weak["knockedCount"])
+    check(wild["gutter"] and wild["knockedCount"] == 0 and wild["label"] == "GUTTER",
+          "볼링: 너무 휘면(spin 0.95) 거터 0핀", wild["knockedCount"])
+    mid = resolve_roll([True] * 10, 0.5, 0.0, 1)
+    check(not mid["strike"] and 5 <= mid["knockedCount"] <= 9, "볼링: 파워 0.5 정면은 아깝게 스트라이크 실패", mid["knockedCount"])
+    left = off["remaining"]
+    check(sum(1 for u in left if u) >= 1, "볼링: 9핀 이하이면 2구용 핀이 남는다", [i + 1 for i, u in enumerate(left) if u])
+    spare = resolve_roll(left, 0.85, 0.0, 2)
+    check(spare["spare"] and spare["label"] == "SPARE" and not spare["strike"] and not any(spare["remaining"]),
+          "볼링: 2구에서 남은 핀을 모두 넘어뜨리면 SPARE", (spare["label"], spare["knockedCount"]))
+    miss2 = resolve_roll([True] * 10, 0.8, 0.95, 2)
+    check(miss2["knockedCount"] == 0 and not miss2["spare"], "볼링: 2구 거터는 노스페어", miss2["label"])
+
+    # --- 개인전 3프레임 흐름
+    room, ps = new_room(["민수", "지영", "철수"])
+    g = BowlingGame(room)
+    room.game = g
+    check(g.options == {"frames": 3} and g.total_frames == 3 and g.order == 12, "볼링: 기본 옵션 3프레임 · 만점 90점", g.options)
+    idle = g.get_host_state(0)
+    check(idle["status"] == "idle" and len(idle["lanes"]) == 3 and idle["maxTotal"] == 90 and idle["frame"] == 0,
+          "볼링(준비): 온라인 3명 미리보기 레인 · 90점 만점", (len(idle["lanes"]), idle["maxTotal"]))
+    check([l["name"] for l in idle["lanes"]] == ["민수", "지영", "철수"] and all(l["standingCount"] == 10 for l in idle["lanes"]),
+          "볼링(준비): 레인마다 핀 10개 세팅")
+    ctrls = g.get_controls(0)
+    check(len(ctrls) == 1 and ctrls[0]["action"] == "start" and "볼링 시작" in ctrls[0]["label"], "볼링: MC 컨트롤 '🎳 볼링 시작!'", ctrls)
+    check(g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": 0}, 0).get("error") == "not_running", "볼링: 시작 전 투구 거부")
+    r = g.start(100.0)
+    check(r.get("ok") is True and r["mode"] == "solo" and r["frames"] == 3 and r["lanes"] == 3 and g.phase == "countdown",
+          "볼링(개인전): 시작 → 3프레임 · 카운트다운", r)
+    pre = g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": 0}, 100.5)
+    check(pre.get("error") == "countdown" and pre.get("retryIn") == round(COUNTDOWN_SECONDS - 0.5, 2),
+          "볼링: 3·2·1 카운트다운 중 투구 거부", pre)
+    check(g.start(100.6).get("ok") is False, "볼링: 진행 중 다시 시작 거부")
+    check(g.tick(102.9) is False and g.phase == "countdown", "볼링: 카운트다운 종료 전에는 play로 넘어가지 않음")
+    check(g.tick(103.0) is True and g.phase == "play", "볼링: 카운트다운 종료 → play")
+
+    # 잘못된 입력 / 클램핑
+    check(g.handle_input(ps[0], {"type": "bogus"}, 103.1).get("error") == "unknown_input", "볼링: 알 수 없는 입력 거부")
+    check(g.handle_input(ps[0], {"type": "throw", "power": "strong", "spin": 0}, 103.1).get("error") == "bad_power", "볼링: power 문자열 거부")
+    check(g.handle_input(ps[0], {"type": "throw", "power": True, "spin": 0}, 103.1).get("error") == "bad_power", "볼링: power bool 거부")
+    check(g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": "x"}, 103.1).get("error") == "bad_spin", "볼링: spin 문자열 거부")
+    check(g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": float("nan")}, 103.1).get("error") == "bad_spin", "볼링: spin NaN 거부")
+
+    # 민수: 스트라이크
+    r_strike = g.handle_input(ps[0], {"type": "throw", "power": 0.85, "spin": 0.05, "source": "motion"}, 103.2)
+    check(r_strike.get("ok") is True and r_strike["label"] == "STRIKE" and r_strike["strike"] is True and r_strike["knockedCount"] == 10
+          and r_strike["frameScore"] == 30 and r_strike["total"] == 30 and r_strike["frameMarks"] == ["X"]
+          and r_strike["frameDone"] is True and r_strike["remaining"] == 0 and r_strike["source"] == "motion",
+          "볼링: 민수 1구 STRIKE → +30점 · 프레임 종료", r_strike)
+    again = g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": 0}, 103.3)
+    check(again.get("error") == "frame_done", "볼링: 스트라이크로 끝난 프레임은 추가 투구 거부(frame_done)", again)
+
+    # 지영: 클램핑(1.0, -1.0) → 거터, 잠금 확인
+    r_clamp = g.handle_input(ps[1], {"type": "throw", "power": 9.5, "spin": -4.0, "source": "weird"}, 103.4)
+    check(r_clamp.get("ok") is True and r_clamp["power"] == 1.0 and r_clamp["spin"] == -1.0 and r_clamp["gutter"] is True
+          and r_clamp["source"] == "swipe", "볼링: power 9.5·spin -4.0 클램핑(1.0, -1.0) → 거터 · 모르는 source는 swipe", r_clamp)
+    locked = g.handle_input(ps[1], {"type": "throw", "power": 0.8, "spin": 0}, 103.5)
+    check(locked.get("error") == "rolling" and locked.get("retryIn") == round(ROLL_LOCK_SECONDS - 0.1, 2),
+          "볼링: 공이 굴러가는 동안(2.3초) 같은 레인 투구 잠금(rolling)", locked)
+
+    # 철수: 1구 9핀 → 2구 스페어
+    r_pin = g.handle_input(ps[2], {"type": "throw", "power": 0.8, "spin": 0.35}, 103.6)
+    k1 = r_pin["knockedCount"]
+    check(r_pin.get("ok") is True and not r_pin["strike"] and r_pin["ball"] == 1 and 7 <= k1 <= 9
+          and r_pin["frameMarks"] == [str(k1)] and r_pin["frameDone"] is False and r_pin["remaining"] == 10 - k1,
+          f"볼링: 철수 1구 {k1}핀 → 2구 기회 남음", r_pin)
+    hs = g.get_host_state(103.7)
+    lane_m = next(l for l in hs["lanes"] if l["name"] == "민수")
+    lane_c = next(l for l in hs["lanes"] if l["name"] == "철수")
+    check(lane_m["status"] == "done" and lane_m["total"] == 30 and lane_m["frames"][0]["marks"] == ["X"]
+          and lane_m["lastRoll"]["strike"] is True and hs["seq"] == r_pin["seq"] and len(hs["recentRolls"]) == 3,
+          "볼링: 전광판 상태 — 민수 X 30점 · lastRoll/recentRolls 브로드캐스트", (lane_m["frames"][0], len(hs["recentRolls"])))
+    check(lane_c["status"] == "rolling" and lane_c["locked"] is True and lane_c["lockedUntil"] == r_pin["lockedUntil"]
+          and lane_c["standingCount"] == r_pin["remaining"] and lane_c["ball"] == 2,
+          "볼링: 전광판 — 철수 레인 잠금·남은 핀·2구 상태", (lane_c["status"], lane_c["standingCount"]))
+    check(hs["frameEndsAt"] - hs["countdownEndsAt"] == int(FRAME_TIME_LIMIT * 1000) and hs["strikePoints"] == 30 and hs["sparePoints"] == 20,
+          "볼링: 프레임 제한 20초 · 스트라이크 30 · 스페어 20 브로드캐스트", hs["frameEndsAt"] - hs["countdownEndsAt"])
+    r_spare = g.handle_input(ps[2], {"type": "throw", "power": 0.85, "spin": 0.0}, 103.6 + ROLL_LOCK_SECONDS + 0.05)
+    check(r_spare.get("ok") is True and r_spare["spare"] is True and r_spare["label"] == "SPARE" and r_spare["frameScore"] == 20
+          and r_spare["frameMarks"] == [str(k1), "/"] and r_spare["total"] == 20 and r_spare["frameDone"] is True,
+          "볼링: 철수 2구 남은 핀 모두 → SPARE +20점", r_spare)
+    r_y2 = g.handle_input(ps[1], {"type": "throw", "power": 0.6, "spin": 0.0}, 103.4 + ROLL_LOCK_SECONDS + 0.05)
+    exp_mark = "/" if r_y2.get("spare") else (str(r_y2.get("knockedCount")) if r_y2.get("knockedCount") else "-")
+    check(r_y2.get("ok") is True and r_y2["frameDone"] is True and r_y2["frameMarks"] == ["-", exp_mark]
+          and r_y2["frameScore"] == (20 if r_y2.get("spare") else r_y2["knockedCount"]) and r_y2["spare"] is True,
+          "볼링: 지영 거터 후 2구 — 남은 핀 모두 맞혀 SPARE 20점", r_y2)
+
+    # 프레임 종료 → between → FRAME 2 카운트다운(핀 리셋)
+    t_close = 103.4 + ROLL_LOCK_SECONDS + 0.2
+    ch = g.tick(t_close)
+    hs2 = g.get_host_state(t_close)
+    check(ch is True and g.phase == "between" and hs2["phase"] == "between" and all(l["status"] == "done" for l in hs2["lanes"])
+          and g.next_frame_at == t_close + NEXT_FRAME_DELAY,
+          "볼링: 전 레인 프레임 완료 → between(정리 3초)", (g.phase, round(g.next_frame_at - t_close, 2)))
+    check(g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": 0}, g.next_frame_at - 1).get("error") == "between",
+          "볼링: between 정리 시간에는 투구 거부")
+    t2 = g.next_frame_at + 0.01
+    ch2 = g.tick(t2)
+    hs3 = g.get_host_state(t2)
+    check(ch2 is True and g.phase == "countdown" and g.frame == 2 and hs3["frame"] == 2
+          and all(l["standingCount"] == 10 and l["ball"] == 1 and l["frameDone"] is False and l["lastRoll"] is None for l in hs3["lanes"]),
+          "볼링: FRAME 2 카운트다운 · 핀 10개 리셋", [(l["standingCount"], l["ball"], l["frameDone"]) for l in hs3["lanes"]])
+    check([l["total"] for l in hs3["lanes"]] == [30, g.lanes["p:" + ps[1].token]["total"], 20],
+          "볼링: 프레임이 넘어가도 누적 점수 유지", [l["total"] for l in hs3["lanes"]])
+
+    # 2프레임: 민수 1구 9핀 → 2구 거터(아쉽게 노스페어), 지영·철수는 시간 초과로 0점 마감
+    t_play2 = g.countdown_ends_at + 0.01
+    g.tick(t_play2)
+    r_m2 = g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": 0.35}, t_play2 + 0.1)
+    check(r_m2["ball"] == 1 and r_m2["frameMarks"] == [str(r_m2["knockedCount"])] and r_m2["total"] == 30,
+          "볼링: 2프레임 민수 1구 — 진행 중 프레임 점수는 아직 총점에 미반영", r_m2)
+    r_m2b = g.handle_input(ps[0], {"type": "throw", "power": 0.8, "spin": 0.95}, t_play2 + 0.1 + ROLL_LOCK_SECONDS + 0.05)
+    check(r_m2b.get("ok") is True and r_m2b["gutter"] is True and r_m2b["frameDone"] is True
+          and r_m2b["frameScore"] == r_m2["knockedCount"] and r_m2b["total"] == 30 + r_m2["knockedCount"],
+          "볼링: 2구 거터 → 프레임 점수 = 1구 핀 수 · 총점 반영", r_m2b)
+    t_dead = g.frame_ends_at + 0.05
+    g.tick(t_dead)
+    hs4 = g.get_host_state(t_dead)
+    check(g.phase == "between" and hs4["lanes"][1]["frames"][1]["marks"] == ["-"] and hs4["lanes"][1]["frames"][1]["score"] == 0
+          and hs4["lanes"][2]["frames"][1]["marks"] == ["-"] and hs4["lanes"][0]["frames"][1]["score"] == r_m2["knockedCount"],
+          "볼링: 프레임 제한 시간 초과 → 미투구 레인은 0점 마감(전광판 상태)", [(l["name"], l["frames"][1]) for l in hs4["lanes"]])
+
+    # 3프레임: skip 컨트롤로 진행
+    g.tick(g.next_frame_at + 0.01)
+    check(g.frame == 3 and g.phase == "countdown", "볼링: FRAME 3 카운트다운", (g.frame, g.phase))
+    t_sk = g.countdown_ends_at - 1.0
+    sk1 = g.handle_action("skip", {}, t_sk)
+    check(sk1.get("ok") is True and g.phase == "play", "볼링: MC '건너뛰기' — 카운트다운 생략 → play", sk1)
+    r_y3 = g.handle_input(ps[1], {"type": "throw", "power": 0.85, "spin": 0.0}, t_sk + 0.2)
+    check(r_y3.get("ok") is True and r_y3["strike"] is True and r_y3["total"] == 20 + 30,
+          "볼링: 3프레임 지영 STRIKE → 누적 50점(20+0+30)", r_y3)
+    sk2 = g.handle_action("skip", {}, t_sk + 0.3)
+    check(sk2.get("ok") is True and g.phase == "between", "볼링: MC '건너뛰기' — 진행 중 프레임 마감 → between", sk2)
+    sk3 = g.handle_action("skip", {}, g.next_frame_at + 0.01)
+    check(sk3.get("ok") is True and g.status == "done", "볼링: 마지막 프레임 '건너뛰기' → 결과(done)", sk3)
+
+    res = g.results
+    check(g.status == "done" and len(res) == 3 and [x["rank"] for x in res] == [1, 2, 3]
+          and res[0]["name"] == "지영" and res[0]["total"] == 50 and res[1]["name"] == "민수" and res[2]["name"] == "철수",
+          "볼링: 최종 결과 — 지영 50점 1위 · 민수 2위 · 철수 3위", [(x["rank"], x["name"], x["total"]) for x in res])
+    check(g.mvp and g.mvp["nickname"] == "지영" and g.winner_team is None,
+          "볼링(개인전): MVP = 1위 지영 · 우승 팀 없음", g.mvp)
+    sc = {p.nickname: p.score for p in ps}
+    check(sc == {x["name"]: x["total"] for x in res}, "볼링: 개인전 점수가 참가자 점수에 반영", sc)
+    me_y = g.get_player_state(ps[1], 0)
+    me_m = g.get_player_state(ps[0], 0)
+    check(me_y["won"] is True and me_y["rank"] == 1 and me_y["points"] == 50 and me_y["total"] == 50 and me_m["won"] is False and me_m["rank"] == 2,
+          "볼링: 폰 상태 — 1위 won=True · 2위 won=False", (me_y["won"], me_y["rank"], me_m["rank"]))
+    hs5 = g.get_host_state(0)
+    check(hs5["phase"] == "done" and len(hs5["results"]) == 3 and hs5["winnerTeam"] is None and hs5["mvp"]["nickname"] == "지영",
+          "볼링: 전광판 done 상태(results/mvp) 브로드캐스트")
+    ct_done = g.get_controls(0)
+    check(len(ct_done) == 1 and ct_done[0]["action"] == "start" and "다시" in ct_done[0]["label"], "볼링: 결과 후 '🔁 다시 하기' 컨트롤", ct_done)
+    rr2 = g.handle_action("next", {}, 400.0)
+    check(rr2.get("ok") is True and rr2["round"] == 2 and g.status == "running" and g.phase == "countdown",
+          "볼링: 다시 하기 → 2회차 카운트다운", rr2)
+
+    # --- 1프레임 단판 옵션 + 개인전 8명(무대 6레인 교체)
+    room3, ps3 = new_room([f"선수{i + 1}" for i in range(8)])
+    g3 = BowlingGame(room3)
+    room3.game = g3
+    so = g3.set_option("frames", 1)
+    check(so.get("ok") is True and g3.total_frames == 1 and g3.get_host_state(0)["maxTotal"] == 30,
+          "볼링: MC 옵션 '1프레임(단판승부)' → 만점 30점", (so, g3.total_frames))
+    check(g3.set_option("frames", 2).get("ok") is False, "볼링: 선택지에 없는 값(2프레임) 거부")
+    g3.start(300.0)
+    g3.tick(303.0)
+    outs = [g3.handle_input(p, {"type": "throw", "power": 0.85, "spin": 0.0}, 303.1 + i * 0.01).get("ok") for i, p in enumerate(ps3)]
+    hs6 = g3.get_host_state(304.0)
+    check(all(outs) and len(g3.slot_keys) == 6 and len(g3.lanes) == 8,
+          "볼링(개인전): 8명 모두 투구 가능 · 무대 레인은 최대 6개", (outs, len(g3.slot_keys), len(g3.lanes)))
+    check(len(hs6["lanes"]) == 6 and [l["name"] for l in hs6["lanes"]][0] == "선수8",
+          "볼링(개인전): 7·8번째 투구자는 가장 오래된 레인을 밀어내며 화면에 등장", [l["name"] for l in hs6["lanes"]])
+    check(all(l["total"] == 30 for l in hs6["lanes"]), "볼링: 8명 모두 스트라이크 → 각 레인 30점")
+    g3.tick(303.2)
+    check(g3.phase == "between", "볼링(1프레임): 전원 완료 → between")
+    g3.tick(g3.next_frame_at + 0.01)
+    check(g3.status == "done" and len(g3.results) == 8 and all(r["total"] == 30 for r in g3.results),
+          "볼링(1프레임): 종료 → 8명 결과 · 전원 30점", [r["total"] for r in g3.results])
+    check(sum(p.score for p in ps3) == 8 * 30, "볼링: 개인전 결과 점수가 참가자 점수에 반영", [(p.nickname, p.score) for p in ps3])
+
+    # --- 팀전 (2팀): 팀 레인 1개씩 · 같은 팀 누구나 투구 · 팀 점수는 대표(최다 투구)에게 반영
+    room2, ps2 = new_room(["민수", "지영", "철수", "영희"])
+    room2.team_mode = True
+    for nm, col in [("청팀", "#3b82f6"), ("백팀", "#ef4444")]:
+        room2.teams.append(room2._make_team(nm, col))
+    for p, ti in zip(ps2, [0, 0, 1, 1]):
+        p.team_id = room2.teams[ti]["id"]
+    gt = BowlingGame(room2)
+    room2.game = gt
+    idle_t = gt.get_host_state(0)
+    check([l["name"] for l in idle_t["lanes"]] == ["청팀", "백팀"] and all(l["isTeam"] for l in idle_t["lanes"]),
+          "볼링(팀전 준비): 팀별 레인 미리보기(청팀·백팀)", [l["name"] for l in idle_t["lanes"]])
+    rt = gt.start(200.0)
+    check(rt.get("ok") is True and rt["mode"] == "team" and rt["lanes"] == 2, "볼링(팀전): 시작 → 팀 레인 2개 · team 모드", rt)
+    gt.tick(203.0)
+    rt1 = gt.handle_input(ps2[0], {"type": "throw", "power": 0.85, "spin": 0.0}, 203.1)
+    check(rt1.get("ok") is True and rt1["strike"] is True and rt1["frameScore"] == 30, "볼링(팀전): 청팀 민수 STRIKE → 팀 30점", rt1)
+    rt_tm = gt.handle_input(ps2[1], {"type": "throw", "power": 0.8, "spin": 0.0}, 203.2)
+    check(rt_tm.get("error") == "frame_done", "볼링(팀전): 팀원 지영 — 스트라이크로 끝난 팀 프레임은 투구 불가", rt_tm)
+    rt_b1 = gt.handle_input(ps2[2], {"type": "throw", "power": 0.8, "spin": 0.35}, 203.3)
+    kb = rt_b1.get("knockedCount")
+    check(rt_b1.get("ok") is True and rt_b1["ball"] == 1 and not rt_b1["strike"], f"볼링(팀전): 백팀 철수 1구 {kb}핀", rt_b1)
+    rt_lk = gt.handle_input(ps2[3], {"type": "throw", "power": 0.8, "spin": 0.0}, 203.4)
+    check(rt_lk.get("error") == "rolling", "볼링(팀전): 백팀 레인 잠금 중에는 팀원 영희도 투구 불가", rt_lk)
+    rt_b2 = gt.handle_input(ps2[3], {"type": "throw", "power": 0.85, "spin": 0.0}, 203.3 + ROLL_LOCK_SECONDS + 0.05)
+    check(rt_b2.get("ok") is True and rt_b2["spare"] is True and rt_b2["frameScore"] == 20,
+          "볼링(팀전): 잠금이 풀리면 다른 팀원 영희가 2구 SPARE 성공", rt_b2)
+    hs_t = gt.get_host_state(207.0)
+    check([l["total"] for l in hs_t["lanes"]] == [30, 20] and hs_t["lanes"][1]["frames"][0]["marks"] == [str(kb), "/"]
+          and hs_t["lanes"][0]["frames"][0]["marks"] == ["X"],
+          "볼링(팀전): 청팀 X 30점 · 백팀 2구 스페어 20점 표시", [(l["name"], l["total"], l["frames"][0]["marks"]) for l in hs_t["lanes"]])
+    outsider, _ = room2.add_player("팀없음")
+    room2.attach_player(outsider, "wz")
+    te = gt.end(208.0)
+    check(te.get("ok") is True and gt.status == "done" and len(gt.results) == 2
+          and gt.results[0]["name"] == "청팀" and gt.results[0]["total"] == 30 and gt.results[1]["name"] == "백팀" and gt.results[1]["total"] == 20,
+          "볼링(팀전): 종료 → 청팀 30점 1위 · 백팀 20점 2위", [(x["rank"], x["name"], x["total"]) for x in gt.results])
+    check(gt.winner_team is not None and gt.winner_team["id"] == room2.teams[0]["id"] and gt.winner_team["total"] == 30
+          and gt.mvp is not None and gt.mvp["nickname"] == "민수",
+          "볼링(팀전): 우승 팀=청팀 · MVP=민수", (gt.winner_team, gt.mvp))
+    sc2 = {p.nickname: p.score for p in ps2}
+    check(sc2 == {"민수": 30, "지영": 0, "철수": 20, "영희": 0},
+          "볼링(팀전): 팀 점수는 대표(최다 투구 · 동률이면 먼저 입장)에게 반영 — 민수 30 · 철수 20", sc2)
+    tl = room2.team_ranked()
+    check(tl[0]["name"] == "청팀" and tl[0]["total"] == 30 and tl[1]["name"] == "백팀" and tl[1]["total"] == 20,
+          "볼링(팀전): 방 팀 순위표 = 볼링 팀 점수", [(t["name"], t["total"]) for t in tl])
+    st_w = gt.get_player_state(ps2[1], 0)
+    st_l = gt.get_player_state(ps2[3], 0)
+    check(st_w["won"] is True and st_w["teamWon"] is True and st_l["won"] is False and st_l["rank"] == 2 and st_l["points"] == 20,
+          "볼링(팀전): 우승 팀 팀원 전원 won=True · 패배 팀 2위 20점", (st_w["won"], st_l["rank"], st_l["points"]))
+    gt.handle_action("next", {}, 300.0)
+    gt.tick(gt.countdown_ends_at + 0.01)
+    no_team = gt.handle_input(outsider, {"type": "throw", "power": 0.8, "spin": 0.0}, gt.countdown_ends_at + 0.5)
+    st_o = gt.get_player_state(outsider, gt.countdown_ends_at + 0.5)
+    check(no_team.get("error") == "no_team" and st_o["reason"] == "no_team" and st_o["active"] is False,
+          "볼링(팀전): 팀 없는 참가자는 no_team 거부", (no_team, st_o["reason"]))
+
+
+def test_bowling_e2e(port):
+    section("22) 🎳 볼링 실서버 E2E (개인전 — 카운트다운 · 투구 · 스트라이크/스페어 · 3프레임)")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng08"
+    host = Host(base)
+    res = host.connect(room)
+    check(res.get("ok") is True, "볼링 방(ng08) MC 입장", str(res)[:80])
+    st = host.latest()
+    ids = [g["id"] for g in st.get("gamesMeta", [])]
+    check(len(ids) == 12 and ids[-1] == "bowling", "무대 게임 목록 12종 — 마지막이 bowling(order 12)", ids)
+    p1, p2, p3 = Player(base), Player(base), Player(base)
+    for p in (p1, p2, p3):
+        p.connect()
+    for p, n in zip((p1, p2, p3), ("민수", "지영", "철수")):
+        r = p.join(room, n)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 3, timeout=5)
+
+    res = host.action("select_game", {"gameId": "bowling"})
+    check(res.get("ok") is True, "볼링 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "idle", timeout=3)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and gs.get("phase") == "idle" and gs.get("totalFrames") == 3 and gs.get("maxTotal") == 90
+          and gs.get("strikePoints") == 30 and gs.get("sparePoints") == 20,
+          "볼링(준비): phase idle · 3프레임 · 만점 90 · 스트라이크 30/스페어 20", None if st is None else (gs.get("phase"), gs.get("maxTotal")))
+    check(st is not None and [l["name"] for l in gs.get("lanes", [])] == ["민수", "지영", "철수"]
+          and all(l["standingCount"] == 10 and l["lastRoll"] is None for l in gs.get("lanes", [])),
+          "볼링(준비): 온라인 3명 레인 미리보기 · 핀 10개", None if st is None else [l["name"] for l in gs.get("lanes", [])])
+    check(st is not None and st["game"]["controls"][0]["action"] == "start" and "볼링 시작" in st["game"]["controls"][0]["label"]
+          and len(st["game"]["optionDefs"][0]["choices"]) == 2,
+          "볼링: MC 컨트롤 '🎳 볼링 시작!' · 프레임 옵션 2종(3/1)", None if st is None else st["game"]["controls"])
+    bad_opt = host.action("set_option", {"key": "frames", "value": 2})
+    check(bad_opt.get("ok") is False, "볼링: 옵션 선택지 외 값(2프레임) 거부", bad_opt)
+    ps_idle = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "idle", timeout=3)
+    check(ps_idle is not None and ps_idle["game"]["state"].get("totalFrames") == 3 and ps_idle["game"]["me"].get("reason") == "idle"
+          and ps_idle["game"]["me"].get("active") is False,
+          "폰 화면(준비): 볼링 상태 · active=False(idle)")
+
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("mode") == "solo" and res.get("frames") == 3 and res.get("lanes") == 3,
+          "볼링: 시작 → 개인전 · 3프레임 · 레인 3개", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "running", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and gs.get("phase") == "countdown" and gs.get("round") == 1
+          and gs["countdownEndsAt"] - gs["startedAt"] == 3000 and gs["frameEndsAt"] - gs["countdownEndsAt"] == 20000,
+          "볼링: 카운트다운 3초 · 프레임 제한 20초 · round 1", None if st is None else (gs.get("phase"), gs["countdownEndsAt"] - gs["startedAt"], gs["frameEndsAt"] - gs["countdownEndsAt"]))
+    check(st is not None and len(gs.get("lanes", [])) == 3 and all(l["status"] == "wait" for l in gs.get("lanes", []))
+          and [c["action"] for c in st["game"]["controls"]] == ["skip", "end"],
+          "볼링: 카운트다운 중 레인 대기(wait) · MC 컨트롤 건너뛰기/게임 종료", None if st is None else st["game"]["controls"])
+    pre = p1.input({"type": "throw", "power": 0.85, "spin": 0.0})
+    check(pre.get("ok") is False and pre.get("error") == "countdown" and "3, 2, 1" in (pre.get("message") or ""),
+          "볼링: 카운트다운 중 투구 거부(countdown)", pre)
+    again_start = host.action("start")
+    check(again_start.get("ok") is False, "볼링: 진행 중 다시 시작 거부", again_start)
+    st_play = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["id"] == "bowling"
+                              and s["game"]["state"].get("phase") == "play", timeout=6, since=since)
+    check(st_play is not None and all(l["status"] == "ready" for l in st_play["game"]["state"]["lanes"]),
+          "볼링: 카운트다운 종료 → play · 전 레인 1구 준비(ready) (약 3초)")
+    ps_play = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("phase") == "play", timeout=4, since=0)
+    check(ps_play is not None and ps_play["game"]["me"].get("active") is True and ps_play["game"]["me"]["lane"].get("standingCount") == 10,
+          "폰 화면: 투구 가능(active=True) · 핀 10개", None if ps_play is None else ps_play["game"]["me"].get("reason"))
+    check(ps_play is not None and ps_play["game"]["state"].get("frameEndsAt") and ps_play["game"]["state"].get("strikePoints") == 30,
+          "폰 화면: 프레임 종료 시각·점수 규칙 브로드캐스트")
+
+    bad_pow = p1.input({"type": "throw", "power": "strong", "spin": 0})
+    check(bad_pow.get("error") == "bad_power", "볼링: 잘못된 power 거부(bad_power)", bad_pow)
+    bad_spin = p1.input({"type": "throw", "power": 0.8, "spin": "left"})
+    check(bad_spin.get("error") == "bad_spin", "볼링: 잘못된 spin 거부(bad_spin)", bad_spin)
+    bad_typ = p1.input({"type": "bogus"})
+    check(bad_typ.get("error") == "unknown_input", "볼링: 알 수 없는 입력 거부", bad_typ)
+
+    # 민수: 클램핑(9.5 → 1.0) + 스트라이크
+    t_strike = p1.input({"type": "throw", "power": 9.5, "spin": 0.04, "source": "motion"})
+    check(t_strike.get("ok") is True and t_strike["power"] == 1.0 and t_strike["strike"] is True and t_strike["label"] == "STRIKE"
+          and t_strike["frameScore"] == 30 and t_strike["total"] == 30 and t_strike["frameMarks"] == ["X"] and t_strike["frameDone"] is True
+          and t_strike["source"] == "motion",
+          "볼링: 민수 power 9.5 클램핑 → STRIKE +30점 · 프레임 종료", t_strike)
+    t_again = p1.input({"type": "throw", "power": 0.8, "spin": 0.0})
+    check(t_again.get("ok") is False and t_again.get("error") == "frame_done", "볼링: 스트라이크 후 추가 투구 거부(frame_done)", t_again)
+    ps_strike = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling"
+                              and (s["game"]["me"]["lane"].get("lastRoll") or {}).get("seq") == t_strike["seq"], timeout=3, since=0)
+    check(ps_strike is not None and ps_strike["game"]["me"]["lane"]["total"] == 30
+          and ps_strike["game"]["me"]["lane"]["frames"][0]["marks"] == ["X"]
+          and ps_strike["game"]["me"]["lane"]["lastRoll"]["strike"] is True,
+          "폰 화면: 내 레인 X · 30점 · lastRoll(seq) 반영", None if ps_strike is None else ps_strike["game"]["me"]["lane"]["frames"][0])
+
+    # 지영: 각도 벗어난 1구 → 2구 스페어 / 철수: 거터
+    t_pin = p2.input({"type": "throw", "power": 0.8, "spin": 0.35})
+    k1 = t_pin.get("knockedCount")
+    check(t_pin.get("ok") is True and t_pin["ball"] == 1 and not t_pin["strike"] and 7 <= k1 <= 9 and t_pin["frameDone"] is False
+          and t_pin["remaining"] == 10 - k1 and t_pin["frameMarks"] == [str(k1)],
+          f"볼링: 지영 1구 {k1}핀 → 2구 기회 남음", t_pin)
+    t_locked = p2.input({"type": "throw", "power": 0.8, "spin": 0.0})
+    check(t_locked.get("ok") is False and t_locked.get("error") == "rolling" and t_locked.get("retryIn", 0) > 0,
+          "볼링: 공이 굴러가는 동안(2.3초) 투구 잠금(rolling)", t_locked)
+    t_gut = p3.input({"type": "throw", "power": 0.8, "spin": 0.95, "source": "swipe"})
+    check(t_gut.get("ok") is True and t_gut["gutter"] is True and t_gut["knockedCount"] == 0 and t_gut["label"] == "GUTTER"
+          and t_gut["frameMarks"] == ["-"] and t_gut["frameDone"] is False,
+          "볼링: 철수 너무 휘는 공(spin 0.95) → 거터 0핀", t_gut)
+    st_live = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("seq") == t_gut["seq"], timeout=3, since=since)
+    gs_live = st_live["game"]["state"] if st_live else {}
+    lanes_live = {l["name"]: l for l in gs_live.get("lanes", [])}
+    check(st_live is not None and lanes_live["지영"]["status"] == "rolling" and lanes_live["지영"]["locked"] is True
+          and lanes_live["지영"]["standingCount"] == 10 - k1 and lanes_live["지영"]["ball"] == 2
+          and lanes_live["지영"]["lastRoll"]["knockedCount"] == k1 and lanes_live["지영"]["lastRoll"]["ts"] > 0,
+          "전광판: 지영 레인 잠금·남은 핀·2구 · lastRoll(궤적/핀) 브로드캐스트",
+          None if st_live is None else (lanes_live["지영"]["status"], lanes_live["지영"]["standingCount"], lanes_live["지영"]["ball"]))
+    check(st_live is not None and lanes_live["민수"]["total"] == 30 and lanes_live["민수"]["frames"][0]["marks"] == ["X"]
+          and lanes_live["철수"]["status"] == "rolling" and lanes_live["철수"]["lastRoll"]["gutter"] is True,
+          "전광판: 민수 X 30점 유지 · 철수 거터 이벤트",
+          None if st_live is None else (lanes_live["민수"]["frames"][0], lanes_live["철수"]["lastRoll"]["label"]))
+
+    time.sleep(2.4)  # 레인 잠금(2.3초) 해제
+    t_spare = p2.input({"type": "throw", "power": 0.85, "spin": 0.0})
+    check(t_spare.get("ok") is True and t_spare["spare"] is True and t_spare["label"] == "SPARE" and t_spare["frameScore"] == 20
+          and t_spare["frameMarks"] == [str(k1), "/"] and t_spare["total"] == 20 and t_spare["frameDone"] is True,
+          f"볼링: 지영 2구 남은 핀 모두 → SPARE +20점", t_spare)
+    k3 = p3.input({"type": "throw", "power": 0.6, "spin": 0.0})
+    check(k3.get("ok") is True and k3["frameDone"] is True and k3["frameMarks"] == ["-", ("/" if k3.get("spare") else (str(k3["knockedCount"]) if k3["knockedCount"] else "-"))],
+          "볼링: 철수 거터 후 2구 → 1프레임 종료", k3)
+
+    st_bet = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("phase") == "between", timeout=4, since=since)
+    check(st_bet is not None and all(l["status"] == "done" for l in st_bet["game"]["state"]["lanes"]),
+          "볼링: 전 레인 1프레임 완료 → between(정리) 상태 브로드캐스트")
+    check(st_bet is not None and {l["name"]: l["total"] for l in st_bet["game"]["state"]["lanes"]} == {"민수": 30, "지영": 20, "철수": k3["frameScore"]},
+          "볼링: 1프레임 종료 총점 — 민수 30 · 지영 20 · 철수 " + str(k3["frameScore"]),
+          None if st_bet is None else {l["name"]: l["total"] for l in st_bet["game"]["state"]["lanes"]})
+    st_f2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("phase") == "countdown"
+                            and s["game"]["state"].get("frame") == 2, timeout=7, since=since)
+    gs_f2 = st_f2["game"]["state"] if st_f2 else {}
+    check(st_f2 is not None and all(l["standingCount"] == 10 and l["lastRoll"] is None and l["ball"] == 1 and not l["frameDone"] for l in gs_f2["lanes"]),
+          "볼링: FRAME 2 카운트다운 · 핀 리셋(10개) · lastRoll 초기화", None if st_f2 is None else [(l["standingCount"], l["ball"]) for l in gs_f2["lanes"]])
+    check(st_f2 is not None and {l["name"]: l["total"] for l in gs_f2["lanes"]} == {"민수": 30, "지영": 20, "철수": k3["frameScore"]}
+          and gs_f2["frameEndsAt"] - gs_f2["countdownEndsAt"] == 20000,
+          "볼링: 2프레임으로 넘어가도 누적 총점 유지 · 카운트다운 3초 다시", None if st_f2 is None else gs_f2["frameEndsAt"] - gs_f2["countdownEndsAt"])
+
+    # MC '건너뛰기'로 2프레임 진행 → between 3초 뒤 자동으로 FRAME 3 카운트다운 → 마지막 프레임 지영 스트라이크 → 자동 종료
+    since = len(host.states)
+    sk = host.action("skip")
+    st_sk = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("phase") == "play", timeout=3, since=since)
+    check(sk.get("ok") is True and st_sk is not None, "볼링: MC '건너뛰기' — 2프레임 카운트다운 생략 → play")
+    since = len(host.states)
+    sk2 = host.action("skip")
+    st_b2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("phase") == "between", timeout=3, since=since)
+    check(sk2.get("ok") is True and st_b2 is not None and st_b2["game"]["state"]["frame"] == 2 and len(st_b2["game"]["state"]["results"]) == 0,
+          "볼링: '건너뛰기' — 2프레임 마감(미투구 0점) → between")
+    check(st_b2 is not None and all(l["frames"][1]["marks"] == ["-"] and l["frames"][1]["score"] == 0 for l in st_b2["game"]["state"]["lanes"]),
+          "볼링: 미투구 2프레임은 '-' 0점으로 마감", None if st_b2 is None else [l["frames"][1] for l in st_b2["game"]["state"]["lanes"]])
+    st_f3 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("frame") == 3
+                            and s["game"]["state"].get("phase") == "countdown", timeout=7, since=since)
+    check(st_f3 is not None and st_f3["game"]["state"]["totalFrames"] == 3 and st_f3["game"]["state"]["frameEndsAt"] - st_f3["game"]["state"]["countdownEndsAt"] == 20000,
+          "볼링: between 3초 뒤 자동으로 FRAME 3 카운트다운(3초) · 전 레인 핀 리셋", None if st_f3 is None else st_f3["game"]["state"]["frame"])
+    since = len(host.states)
+    sk3 = host.action("skip")
+    host.wait_state(lambda s: s["game"] and s["game"]["state"].get("frame") == 3 and s["game"]["state"].get("phase") == "play", timeout=3, since=since)
+    t_y3 = p2.input({"type": "throw", "power": 0.85, "spin": 0.0})
+    check(sk3.get("ok") is True and t_y3.get("ok") is True and t_y3["strike"] is True and t_y3["total"] == 50 and t_y3["frameMarks"] == ["X"],
+          "볼링: 3프레임 지영 STRIKE → 누적 50점(20+30)", t_y3)
+    since = len(host.states)
+    sk_end = host.action("skip")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "done", timeout=7, since=since)
+    check(sk_end.get("ok") is True and st_done is not None, "볼링: 3프레임 마감 → between 3초 뒤 자동 결과(done)")
+    gs_done = st_done["game"]["state"] if st_done else {}
+    resl = gs_done.get("results", [])
+    check([(r["rank"], r["name"], r["total"]) for r in resl] == [(1, "지영", 50), (2, "민수", 30), (3, "철수", k3["frameScore"])],
+          "볼링: 최종 순위 — 지영 50점 1위 · 민수 30점 2위 · 철수 3위", [(r["rank"], r["name"], r["total"]) for r in resl])
+    check(len(resl) == 3 and resl[0]["name"] == "지영" and resl[0]["total"] == 50 and resl[1]["name"] == "민수" and resl[1]["total"] == 30
+          and resl[2]["name"] == "철수" and resl[2]["total"] == k3["frameScore"],
+          "볼링: 결과 레코드 순위·이름·총점 일치", [(r["rank"], r["name"], r["total"]) for r in resl])
+    check(gs_done.get("mvp") and gs_done["mvp"]["nickname"] == "지영" and gs_done.get("winnerTeam") is None and gs_done.get("maxTotal") == 90,
+          "볼링(개인전): MVP=지영 · 우선 팀 없음 · 만점 90", gs_done.get("mvp"))
+    lb = {x["nickname"]: x["score"] for x in (st_done["leaderboard"] if st_done else [])}
+    check(lb == {r["name"]: r["total"] for r in resl}, "볼링: 실시간 순위표 점수 = 볼링 총점", lb)
+    for pg, n in ((p2, "지영"), (p1, "민수"), (p3, "철수")):
+        exp = next(r for r in resl if r["name"] == n)
+        res_st = pg.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "done"
+                               and (s["game"].get("me") or {}).get("rank") is not None, timeout=4, since=0)
+        okp = res_st is not None and res_st["game"]["me"]["rank"] == exp["rank"] and res_st["game"]["me"]["points"] == exp["total"] \
+            and res_st["game"]["me"]["total"] == exp["total"] and res_st["game"]["me"]["won"] is (exp["rank"] == 1) \
+            and res_st["you"]["score"] == exp["total"] and len(res_st["game"]["state"].get("results", [])) >= 3
+        check(okp, f"폰 화면: {n} {exp['rank']}위 {exp['total']}점 · won={exp['rank'] == 1} · 결과 목록 수신",
+              None if res_st is None else (res_st["game"]["me"]["rank"], res_st["game"]["me"]["points"], res_st["you"]["score"]))
+    check(st_done is not None and st_done["game"]["controls"][0]["action"] == "start" and "다시" in st_done["game"]["controls"][0]["label"],
+          "볼링: 결과 후 '🔁 다시 하기' 컨트롤")
+    since = len(host.states)
+    r2 = host.action("start")
+    st_r2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "running"
+                            and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    check(r2.get("ok") is True and r2.get("round") == 2 and r2.get("mode") == "solo" and st_r2 is not None,
+          "볼링: 다시 하기 → 2회차 개인전 시작", r2)
+    host.action("end")
+    host.action("clear_game")
+    for p in (p1, p2, p3):
+        p.close()
+    host.close()
+
+
+def test_bowling_team(port):
+    section("23) 🎳 볼링 팀전 E2E (팀 레인 · 같은 팀 누구나 투구 · 팀 결과/대표 점수)")
+    base = f"http://127.0.0.1:{port}"
+    room = "ng09"
+    host = Host(base)
+    res = host.connect(room)
+    check(res.get("ok") is True, "볼링 팀전 방(ng09) MC 입장", str(res)[:80])
+    res = host.action("team_toggle", {"enabled": True})
+    check(res.get("ok") is True and res.get("teamCount") == 2, "볼링 팀전: 팀전 ON → 기본 2팀", res)
+    st = host.wait_state(lambda s: s.get("teamMode") and len(s.get("teams", [])) == 2, timeout=3)
+    teams = st["teams"] if st else []
+    t1 = next((t for t in teams if t["name"] == "청팀"), teams[0] if teams else None)
+    t2 = next((t for t in teams if t["name"] == "백팀"), teams[1] if len(teams) > 1 else None)
+    check(t1 is not None and t2 is not None and t1["id"] != t2["id"], "볼링 팀전: 청팀·백팀 준비", [(t["name"], t["color"]) for t in teams])
+    p1, p2, p3, p4 = Player(base), Player(base), Player(base), Player(base)
+    for p in (p1, p2, p3, p4):
+        p.connect()
+    for p, n, tid in ((p1, "민수", t1["id"]), (p2, "지영", t1["id"]), (p3, "철수", t2["id"]), (p4, "영희", t2["id"])):
+        r = p.join(room, n, team_id=tid)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 4, timeout=5)
+    res = host.action("select_game", {"gameId": "bowling"})
+    check(res.get("ok") is True, "볼링 팀전: 게임 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "idle", timeout=3)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and [l["name"] for l in gs.get("lanes", [])] == ["청팀", "백팀"]
+          and [l["color"] for l in gs["lanes"]] == [t1["color"], t2["color"]] and all(l["isTeam"] for l in gs["lanes"]),
+          "볼링 팀전(준비): 팀별 레인 미리보기(청팀·백팀) · 팀 색", None if st is None else [(l["name"], l["color"]) for l in gs.get("lanes", [])])
+    ps_idle = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "idle", timeout=3)
+    check(ps_idle is not None and ps_idle["game"]["me"]["lane"].get("isTeam") is True and ps_idle["game"]["me"]["lane"].get("name") == "청팀",
+          "폰 화면(준비): 내 팀 레인(청팀) 표시", None if ps_idle is None else ps_idle["game"]["me"]["lane"].get("name"))
+
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("mode") == "team" and res.get("lanes") == 2 and res.get("frames") == 3,
+          "볼링 팀전: 시작 → team 모드 · 팀 레인 2개 · 3프레임", res)
+    host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("phase") == "play", timeout=6, since=since)
+    st_play = host.states[-1]
+    check(st_play["game"]["state"].get("mode") == "team" and len(st_play["game"]["state"]["lanes"]) == 2,
+          "볼링 팀전: play 상태 · 팀 레인 2개 브로드캐스트")
+
+    t1_strike = p1.input({"type": "throw", "power": 0.85, "spin": 0.0, "source": "motion"})
+    check(t1_strike.get("ok") is True and t1_strike["strike"] is True and t1_strike["frameScore"] == 30 and t1_strike["frameDone"] is True,
+          "볼링 팀전: 청팀 민수 STRIKE → 팀 30점", t1_strike)
+    t1_tm = p2.input({"type": "throw", "power": 0.8, "spin": 0.0})
+    check(t1_tm.get("ok") is False and t1_tm.get("error") == "frame_done", "볼링 팀전: 같은 팀 지영 — 끝난 팀 프레임은 투구 불가(frame_done)", t1_tm)
+    t2_b1 = p3.input({"type": "throw", "power": 0.8, "spin": 0.35})
+    kb = t2_b1.get("knockedCount")
+    check(t2_b1.get("ok") is True and t2_b1["ball"] == 1 and not t2_b1["strike"] and 7 <= kb <= 9 and t2_b1["remaining"] == 10 - kb,
+          f"볼링 팀전: 백팀 철수 1구 {kb}핀 → 2구 기회", t2_b1)
+    t2_lk = p4.input({"type": "throw", "power": 0.8, "spin": 0.0})
+    check(t2_lk.get("ok") is False and t2_lk.get("error") == "rolling", "볼링 팀전: 팀 레인 잠금 중 팀원 영희 투구 거부(rolling)", t2_lk)
+    time.sleep(2.4)
+    t2_b2 = p4.input({"type": "throw", "power": 0.85, "spin": 0.0})
+    check(t2_b2.get("ok") is True and t2_b2["spare"] is True and t2_b2["label"] == "SPARE" and t2_b2["frameScore"] == 20
+          and t2_b2["frameMarks"] == [str(kb), "/"] and t2_b2["frameDone"] is True,
+          "볼링 팀전: 잠금 해제 후 팀원 영희가 2구 SPARE → 백팀 20점", t2_b2)
+    st_live = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("seq") == t2_b2["seq"], timeout=3, since=since)
+    gs_live = st_live["game"]["state"] if st_live else {}
+    lanes = {l["name"]: l for l in gs_live.get("lanes", [])}
+    check(st_live is not None and lanes["청팀"]["total"] == 30 and lanes["청팀"]["frames"][0]["marks"] == ["X"]
+          and lanes["백팀"]["total"] == 20 and lanes["백팀"]["frames"][0]["marks"] == [str(kb), "/"]
+          and lanes["백팀"]["lastRoll"]["nickname"] == "영희" and lanes["백팀"]["lastRoll"]["spare"] is True,
+          "전광판: 청팀 X 30점 · 백팀 2구 스페어 20점 · 마지막 투구자 영희",
+          None if st_live is None else [(l["name"], l["total"], l["frames"][0]["marks"]) for l in gs_live.get("lanes", [])])
+    ps_spare = p3.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling"
+                             and (s["game"]["me"]["lane"].get("lastRoll") or {}).get("seq") == t2_b2["seq"], timeout=3, since=0)
+    check(ps_spare is not None and ps_spare["game"]["me"]["lane"]["total"] == 20 and ps_spare["game"]["me"]["lane"]["lastRoll"]["nickname"] == "영희",
+          "폰 화면(팀원): 같은 팀 영희의 투구 결과가 우리 팀 레인에 반영", None if ps_spare is None else ps_spare["game"]["me"]["lane"]["lastRoll"]["nickname"])
+
+    st_bet = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["state"].get("phase") == "between", timeout=4, since=since)
+    check(st_bet is not None, "볼링 팀전: 두 팀 프레임 완료 → between")
+    since = len(host.states)
+    host.action("skip")
+    host.wait_state(lambda s: s["game"] and s["game"]["state"].get("frame") == 2 and s["game"]["state"].get("phase") == "countdown", timeout=3, since=since)
+    host.action("skip")
+    host.wait_state(lambda s: s["game"] and s["game"]["state"].get("frame") == 2 and s["game"]["state"].get("phase") == "play", timeout=3, since=since)
+    since = len(host.states)
+    res_end = host.action("end")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "done", timeout=4, since=since)
+    gs_done = st_done["game"]["state"] if st_done else {}
+    resl = gs_done.get("results", [])
+    check(res_end.get("ok") is True and st_done is not None and [(r["rank"], r["name"], r["total"]) for r in resl] == [(1, "청팀", 30), (2, "백팀", 20)],
+          "볼링 팀전: MC 게임 종료 → 청팀 30점 1위 · 백팀 20점 2위", [(r["rank"], r["name"], r["total"]) for r in resl])
+    wt = gs_done.get("winnerTeam") or {}
+    check(wt.get("name") == "청팀" and wt.get("total") == 30 and wt.get("id") == t1["id"] and (gs_done.get("mvp") or {}).get("nickname") == "민수",
+          "볼링 팀전: 우승 팀=청팀 · MVP=민수", (wt.get("name"), wt.get("id") == t1["id"], gs_done.get("mvp")))
+    lb = {x["nickname"]: x["score"] for x in (st_done["leaderboard"] if st_done else [])}
+    check(lb == {"민수": 30, "지영": 0, "철수": 20, "영희": 0},
+          "볼링 팀전: 팀 점수는 대표(최다 투구·동률 시 먼저 입장)에게 반영 — 민수 30 · 철수 20", lb)
+    tlb = {t["name"]: t["total"] for t in (st_done["teamLeaderboard"] if st_done else [])}
+    check(tlb == {"청팀": 30, "백팀": 20}, "볼링 팀전: 방 팀 순위표 = 볼링 팀 점수", tlb)
+    for pg, n, exp_won, exp_rank, exp_pts in ((p1, "민수", True, 1, 30), (p2, "지영", True, 1, 30), (p3, "철수", False, 2, 20), (p4, "영희", False, 2, 20)):
+        res_st = pg.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "done"
+                               and (s["game"].get("me") or {}).get("rank") is not None, timeout=4, since=0)
+        okp = res_st is not None and res_st["game"]["me"]["won"] is exp_won and res_st["game"]["me"]["rank"] == exp_rank \
+            and res_st["game"]["me"]["points"] == exp_pts and res_st["game"]["me"]["total"] == exp_pts
+        check(okp, f"폰 화면: {n} 팀 결과 won={exp_won} · {exp_rank}위 · {exp_pts}점",
+              None if res_st is None else (res_st["game"]["me"]["won"], res_st["game"]["me"]["rank"], res_st["game"]["me"]["points"], res_st["game"]["me"].get("total")))
+    since = len(host.states)
+    r2 = host.action("next")
+    st_r2 = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "bowling" and s["game"]["status"] == "running"
+                            and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    check(r2.get("ok") is True and r2.get("mode") == "team" and st_r2 is not None, "볼링 팀전: 다시 하기 → 2회차 팀전 시작", r2)
+    host.action("end")
+    host.action("clear_game")
+    host.action("team_toggle", {"enabled": False})
+    for p in (p1, p2, p3, p4):
+        p.close()
+    host.close()
+
+
 def test_plugin_discovery():
     section("11) 게임 플러그인 자동 등록 (템플릿 복사 3단계)")
     tpl = open(os.path.join(ROOT, "games", "_template.py"), encoding="utf-8").read()
@@ -2679,9 +3266,12 @@ def main():
         test_extra_games_team(port)
         test_final_games_e2e(port)
         test_final_games_team(port)
+        test_bowling_e2e(port)
+        test_bowling_team(port)
         test_unit_new_games()
         test_unit_extra_games()
         test_unit_final_games()
+        test_unit_bowling()
         test_plugin_discovery()
     finally:
         proc.terminate()

@@ -392,7 +392,8 @@
     const popMoment = g && g.id === 'balloon_pop' && g.status === 'popped';
     const isResult = g && (g.status === 'result' || (g.id === 'lucky_draw' && g.status === 'done') || popMoment
       || (g.id === 'lucky_run' && g.status === 'done') || (g.id === 'call_puppy' && g.status === 'done')
-      || (g.id === 'kart_race' && g.status === 'done') || (g.id === 'snowball_fight' && g.status === 'done'));
+      || (g.id === 'kart_race' && g.status === 'done') || (g.id === 'snowball_fight' && g.status === 'done')
+      || (g.id === 'bowling' && g.status === 'done'));
     if (isResult && key !== lastConfettiKey) {
       lastConfettiKey = key;
       if (!Arcade.accepts(g)) Arcade.win();
