@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import tempfile
 import json
 import os
 import re
@@ -62,7 +63,7 @@ def free_port():
     return p
 
 
-def start_server(port, extra_env=None, log_path="/tmp/qrr_e2e_server.log"):
+def start_server(port, extra_env=None, log_path=os.path.join(tempfile.gettempdir(),"qrr_e2e_server.log")):
     env = dict(os.environ, PORT=str(port), ROOM_CODE="4829", PYTHONUNBUFFERED="1")
     if extra_env:
         env.update(extra_env)
@@ -224,7 +225,7 @@ def test_http_and_proxy(port):
     # PUBLIC_URL 덮어쓰기 + HOST_PIN 보호 (두 번째 서버 인스턴스)
     port2 = free_port()
     p2, _ = start_server(port2, {"PUBLIC_URL": "https://demo-qr.onrender.com", "HOST_PIN": "2468"},
-                         log_path="/tmp/qrr_e2e_server2.log")
+                         log_path=os.path.join(tempfile.gettempdir(),"qrr_e2e_server2.log"))
     try:
         b2 = f"http://127.0.0.1:{port2}"
         cfg3 = requests.get(f"{b2}/api/config?room=4829", timeout=5).json()

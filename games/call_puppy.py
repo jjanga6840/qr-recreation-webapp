@@ -145,6 +145,11 @@ class CallPuppyGame(GameBase):
         return {"ok": True, "round": self.round, "duration": self.MEASURE_TIME}
 
     def tick(self, now) -> bool:
+        if self.status == "measuring":
+            for sample in self.stats.values():
+                if sample["level"] and now - sample["last"] >= .55:
+                    sample["level"] = 0
+                    self.touch()
         if self.status == "measuring" and self.ends_at and now >= self.ends_at:
             self._finish(now)
             return True
@@ -234,6 +239,7 @@ class CallPuppyGame(GameBase):
         st["sum"] += lvl
         st["count"] += 1
         st["peak"] = max(st["peak"], lvl)
+        st["last"] = now
         st["level"] = lvl
         if typ == "tap":
             st["taps"] += 1
@@ -265,13 +271,13 @@ class CallPuppyGame(GameBase):
             "liveCount": sum(1 for st in self.stats.values() if st["count"] > 0),
         }
 
-    def _live_public(self, limit=None):
+    def _live_public(self, limit=None, now=None):
         ranked = self._ranked()
         rows = ranked if limit is None else ranked[:limit]
         return [{
             "slot": x["order"],
             "nickname": x["nickname"],
-            "level": round(x["level"], 1),
+            "level": round(x["level"], 1) if now is None or now - self.stats[x["token"]]["last"] < .55 else 0,
             "avg": x["avg"],
             "peak": x["peak"],
             "score": x["score"],
@@ -283,10 +289,13 @@ class CallPuppyGame(GameBase):
         st = self._base_state()
         online = [p for p in self.room.participants.values() if p.online and p.sids]
         st["onlineCount"] = len(online)
-        live = self._live_public()
+        live = self._live_public(now=now)
         # 전광판은 참가자 입장 순으로 열을 고정해 강아지가 부드럽게 이동하도록 slot(=입장순) 정렬
         if len(live) > 12:
-            live = sorted(live, key=lambda x: x["rank"])[:12]
+            loudest = max(live, key=lambda x: x["level"])
+            live = live[:12]
+            if loudest not in live:
+                live[-1] = loudest
         live.sort(key=lambda x: x["slot"])
         st["live"] = live
         st["liveTotal"] = len(self.stats)

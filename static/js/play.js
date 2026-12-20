@@ -1132,7 +1132,7 @@
     setStatus('🎙️ 마이크 권한을 요청하는 중...', '');
     navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
       .then((stream) => {
-        if (!state || !state.game || state.game.id !== 'call_puppy' || state.game.status !== 'measuring') {
+        if (puppyMicState !== 'requesting' || !status.isConnected || !state || !state.game || state.game.id !== 'call_puppy' || state.game.status !== 'measuring') {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -1181,6 +1181,7 @@
         puppyAudio = { stream, ctx, timer, source, analyser };
       })
       .catch((err) => {
+        if (puppyMicState !== 'requesting' || !status.isConnected) return;
         puppyMicState = 'denied';
         const name = (err && err.name) || '';
         const why = (name === 'NotAllowedError' || name === 'SecurityError') ? '마이크 권한이 거부됐어요' : '마이크를 쓸 수 없어요';
@@ -1194,7 +1195,7 @@
     if (g.status === 'measuring') {
       return `<div class="p-stage-view p-callpuppy">
         <div class="pcp-head"><span class="pcp-title">🐶 강아지 부르기</span><span class="pcp-timer"><b id="pcpTimer">${s.duration ?? 9}</b>초</span></div>
-        <div class="pcp-sub">"일루와~!!" 크게 외쳐 주세요!</div>
+        <div class="pcp-sub">“보리야!” 하고 불러 주세요</div>
         <div class="pcp-meter-wrap">
           <div class="pcp-meter"><div class="pcp-meter-fill" id="pcpFill"></div></div>
           <div class="pcp-meter-val"><b id="pcpVal">0</b></div>
@@ -1203,8 +1204,8 @@
         <div class="pcp-score">내 소리 점수 <b id="pcpScore">${meS.score ?? 0}</b> · 현재 <b id="pcpRank">${meS.rankNow ?? '-'}</b>위</div>
         <button class="pcp-tap" id="pcpTap" type="button">
           <span class="pcp-tap-emoji">📣</span>
-          <span class="pcp-tap-label">손터치로 외치기!</span>
-          <small>마이크 안 되면 여기를 연타!</small>
+          <span class="pcp-tap-label">보리야, 이리 와!</span>
+          <small>버튼을 눌러도 보리가 달려와요</small>
         </button>
         <div class="pcp-hint">🔇 오디오 원음은 저장·전송되지 않아요. 소리 크기 숫자만 전달!</div>
       </div>`;
@@ -1214,7 +1215,7 @@
       if (meS.won) {
         return `<div class="p-stage-view p-center p-callpuppy-won">
           <div class="pcpw-dog">🐶</div>
-          <div class="pcpw-title">강아지가 나를 선택! 🎉</div>
+          <div class="pcpw-title">보리가 나에게 왔어요! 🎉</div>
           <div class="pcpw-score">소리 점수 <b>${meS.score ?? 0}</b></div>
           <div class="plw-points">+${meS.points ?? 0}점</div>
           <div class="p-sub">축하합니다! 무대에서 강아지가 달려갔어요!</div>
@@ -1251,6 +1252,8 @@
       const now = performance.now();
       if (now - puppyTapAt < 130) return;
       puppyTapAt = now;
+      stopPuppyAudio();
+      $('pcpStatus').textContent='버튼으로 참여 중';
       if (navigator.vibrate) { try { navigator.vibrate(20); } catch (err) { /* ignore */ } }
       btn.classList.remove('pop'); void btn.offsetWidth; btn.classList.add('pop');
       puppySetMeter(Math.max(puppyLevel, 90));
@@ -1263,7 +1266,13 @@
         }
       });
     });
-    startPuppyMic();
+    if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
+      const status=$('pcpStatus');
+      status.innerHTML='<button type="button" class="btn-join" style="padding:10px 24px;font-size:18px;width:auto">마이크 켜기</button>';
+      status.firstChild.onclick=startPuppyMic;
+    } else {
+      $('pcpStatus').textContent='이 연결에서는 아래 버튼으로 불러 주세요';
+    }
   }
 
   /* ---- 🏎️ 팀 카트 레이스 ---- */

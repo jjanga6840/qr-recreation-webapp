@@ -178,7 +178,7 @@ class LuckyRunGame(GameBase):
         if not samples:
             return 0.0
         elapsed = max(0.0, now - self.started_at)
-        f = elapsed / SAMPLE_STEP
+        f = elapsed * (len(samples) - 1) / runner["finish_at"]
         i = min(len(samples) - 1, int(f))
         j = min(len(samples) - 1, i + 1)
         frac = max(0.0, min(1.0, f - i))
@@ -191,7 +191,7 @@ class LuckyRunGame(GameBase):
             if p is None:
                 continue
             rows.append({"runner": r, "progress": self._progress_at(r, now), "order": p.order})
-        rows.sort(key=lambda x: (-x["progress"], x["order"]))
+        rows.sort(key=lambda x: (-x["progress"], x["runner"]["finish_at"] if x["progress"] >= 1000 else x["order"]))
         return rows
 
     # -------------------------------------------------------------------- MC
@@ -219,7 +219,7 @@ class LuckyRunGame(GameBase):
                 "samples": samples,
                 "boosts": boosts,
                 "stumbles": stumbles,
-                "finish_at": dur,
+                "finish_at": finish_times[idx],
                 "finish_rank": None,
             })
         ranked = sorted(runners, key=lambda r: r["finish_at"])
@@ -365,7 +365,7 @@ class LuckyRunGame(GameBase):
         }
         if full:
             out.update({
-                "samples": r["samples"],
+                "samples": r["samples"], "finishMs": round(r["finish_at"] * 1000),
                 "boosts": r["boosts"],
                 "stumbles": r["stumbles"],
             })
@@ -382,9 +382,9 @@ class LuckyRunGame(GameBase):
                 "color": RUNNER_COLORS[i % len(RUNNER_COLORS)],
                 "team": self._team_for(p),
                 "finishRank": None,
-            } for i, p in enumerate(pool[:80])]
+            } for i, p in enumerate(pool)]
         else:
-            st["runners"] = [self._runner_public(r, full) for r in self.runners[:80]]
+            st["runners"] = [self._runner_public(r, full) for r in self.runners]
         st["excludedCount"] = len(self.excluded)
         st["excludedNames"] = self.excluded_names[-12:]
         st["candidateCount"] = len(self._candidates()) if self.status in ("idle", "done") else self.candidate_count

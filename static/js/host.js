@@ -376,7 +376,8 @@
     }
     if (key !== stageKey) {
       stageKey = key;
-      mountStage();
+      if (g?.id !== 'call_puppy' || !$('cpMain')) mountStage();
+      if (g?.id === 'call_puppy' || g?.id === 'lucky_run') document.querySelector('.sidebar').scrollTop=0;
     }
     updateStage();
 
@@ -604,13 +605,7 @@
   }
 
   function callPuppySkeleton() {
-    return `<div class="stage-view game-view cp-view">
-      <div class="g-top">
-        <div class="g-title"><span class="g-emoji">🐶</span>강아지 부르기 <small>'일루와~!' 가장 크게 외친 사람에게 강아지가!</small></div>
-        <div class="g-badge" id="cpBadge">🎤 측정 대기</div>
-      </div>
-      <div class="cp-main" id="cpMain"></div>
-    </div>`;
+    return '<div id="cpMain" class="park"></div>';
   }
 
   function kartRaceSkeleton() {
@@ -1076,31 +1071,6 @@
   }
 
   /* ---- 🏃 경품 달리기 추첨 ---- */
-  let lrRace = null;
-  let lrRaf = null;
-  let lrCheerSeq = 0;
-
-  function lrRunnerHtml(r) {
-    const team = r.team && r.team.name
-      ? `<span class="lr-team" style="background:${esc(r.team.color)};color:${esc(r.team.textColor)}">${esc(r.team.name)}</span>` : '';
-    return `<div class="lr-runner" data-lane="${r.lane}">
-        <span class="lr-fx"></span>
-        <span class="lr-runner-emoji" style="background:${esc(r.color)}">🏃</span>
-        <span class="lr-runner-name">${esc(r.nickname)}${team}</span>
-      </div>`;
-  }
-
-  function lrLanesHtml(runners) {
-    return (runners || []).map((r) => `
-      <div class="lr-lane" data-lane="${r.lane}" style="--lc:${esc(r.color)}">
-        <div class="lr-lane-no">${r.lane}</div>
-        <div class="lr-lane-track">
-          <div class="lr-lane-line"></div>
-          ${lrRunnerHtml(r)}
-        </div>
-      </div>`).join('');
-  }
-
   function lrIdleHtml(s) {
     const runners = s.runners || [];
     if (!runners.length) {
@@ -1118,21 +1088,8 @@
       <div class="lr-track lr-track-idle">
         <div class="lr-startline">출발</div>
         <div class="lr-finishline">🏁</div>
-        <div class="lr-lanes">${lrLanesHtml(runners)}</div>
+        <div class="lr-lanes">${runners.map(r=>`<span class="entrant" style="border-color:${esc(r.color)}">${r.lane}　${esc(r.nickname)}</span>`).join("")}</div>
       </div>
-    </div>`;
-  }
-
-  function lrRunningHtml(s) {
-    const runners = s.runners || [];
-    return `<div class="lr-running">
-      <div class="lr-track">
-        <div class="lr-startline">출발</div>
-        <div class="lr-finishline">🏁</div>
-        <div class="lr-lanes">${lrLanesHtml(runners)}</div>
-      </div>
-      <div class="lr-timerbar"><div class="lr-timerfill" id="lrBar"></div></div>
-      <div class="lr-runinfo">⏱ <b id="lrTimer">0.0</b>초 · 🏃 <b>${runners.length}명</b> 질주 중! · 📣 응원 <b id="lrCheerCount">${s.cheerCount || 0}</b></div>
     </div>`;
   }
 
@@ -1162,252 +1119,38 @@
     </div>`;
   }
 
-  function lrProgressAt(runner, elapsedMs) {
-    const samples = runner.samples || [];
-    if (!samples.length) return 0;
-    const step = (lrRace && lrRace.sampleStepMs) || 200;
-    const f = Math.max(0, elapsedMs) / step;
-    const i = Math.min(samples.length - 1, Math.floor(f));
-    const j = Math.min(samples.length - 1, i + 1);
-    const frac = Math.max(0, Math.min(1, f - i));
-    return samples[i] + (samples[j] - samples[i]) * frac;
+  function followStage(root, make, draw) {
+    if (root.dataset.bound) return;
+    root.dataset.bound='1';
+    const view=make(root);
+    function frame(t) {
+      if (!root.isConnected) {view.dispose(); return;}
+      draw(view,t/1000,state.game.state || {});
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
   }
-
-  function lrPositionRunners() {
-    if (!lrRace || !state || !state.game || state.game.id !== 'lucky_run') return;
-    const g = state.game;
-    const now = serverNow();
-    const elapsed = now - (lrRace.startedAt || now);
-    lrRace.runners.forEach((r) => {
-      const el = document.querySelector(`.lr-runner[data-lane="${r.lane}"]`);
-      if (!el) return;
-      const val = lrProgressAt(r, elapsed);
-      el.style.left = (3.5 + (Math.max(0, Math.min(1000, val)) / 1000) * 90) + '%';
-      const fx = el.querySelector('.lr-fx');
-      if (fx) {
-        let mark = '';
-        if ((r.boosts || []).some((b) => elapsed >= b.at && elapsed <= b.at + b.dur)) mark = '💨';
-        else if ((r.stumbles || []).some((b) => elapsed >= b.at && elapsed <= b.at + b.dur)) mark = '💫';
-        if (fx.textContent !== mark) fx.textContent = mark;
-      }
-    });
-    const remain = Math.max(0, (lrRace.endsAt || now) - now);
-    setText('lrTimer', (remain / 1000).toFixed(1));
-    const bar = $('lrBar');
-    if (bar) {
-      bar.style.width = Math.max(0, Math.min(100, remain / (lrRace.durationMs || 12000) * 100)) + '%';
-      bar.classList.toggle('warn', remain < 3000);
+  function updateLuckyRun(g,s) {
+    const main=$('lrMain');
+    if (g.status==='running') {
+      const stage=$('stage');
+      if (!$('sprint')) stage.innerHTML='<canvas class="sprint" id="sprint"></canvas>';
+      followStage($('sprint'), el=>LiveShow.race(el,s),
+        (v,t,data)=>v.draw(Math.max(0,serverNow()-data.startedAt),data.lastCheer));
+    } else if(main) {
+      const html=g.status==='idle'?lrIdleHtml(s):lrDoneHtml(s);
+      if(main.dataset.key!==html){main.innerHTML=html;main.dataset.key=html;}
+      setText('lrBadge',g.status==='idle'?(s.candidateCount||0)+'명 대기':'추첨 완료');
     }
   }
-
-  function lrLoop() {
-    if (!state || !state.game || state.game.id !== 'lucky_run' || state.game.status !== 'running') {
-      lrRaf = null;
-      return;
-    }
-    lrPositionRunners();
-    lrRaf = requestAnimationFrame(lrLoop);
+  function updateCallPuppy(g,s){
+    followStage($('cpMain'),LiveShow.park,(v,t,data)=>v.draw(t,data,Math.max(0,(data.endsAt||0)-serverNow())));
   }
+  const app=$('host-app');
+  $('showOnly').onclick=()=>app.classList.add('wide');
+  $('backShow').onclick=()=>app.classList.remove('wide');
+  window.addEventListener('keydown',e=>{if(e.key==='Escape')app.classList.remove('wide')});
 
-  function lrStartLoop() {
-    if (!lrRaf) lrRaf = requestAnimationFrame(lrLoop);
-  }
-
-  function lrSpawnCheer(cheer) {
-    const track = document.querySelector(`.lr-lane[data-lane="${cheer.lane}"] .lr-lane-track`);
-    if (!track) return;
-    const runner = document.querySelector(`.lr-runner[data-lane="${cheer.lane}"]`);
-    const el = document.createElement('span');
-    el.className = 'lr-cheer';
-    el.textContent = '📣';
-    el.style.left = runner ? runner.style.left : '50%';
-    track.appendChild(el);
-    setTimeout(() => el.remove(), 1100);
-  }
-
-  function updateLuckyRun(g, s) {
-    const main = $('lrMain');
-    if (!main) return;
-    const status = g.status;
-    const sig = [
-      g.id, status, s.round || 0,
-      status === 'done' ? (s.winners || []).map((w) => w.nickname).join(',') : '',
-      status === 'idle' ? (s.runners || []).map((r) => r.nickname).join(',') + '|' + (s.candidateCount ?? 0) + '|' + (s.excludedCount ?? 0) : '',
-    ].join('|');
-    if (status === 'running') {
-      if (!lrRace || lrRace.round !== s.round || lrRace.startedAt !== s.startedAt) {
-        lrRace = {
-          round: s.round, startedAt: s.startedAt, endsAt: s.endsAt,
-          sampleStepMs: s.sampleStepMs || 200, durationMs: s.raceDurationMs || 12000,
-          runners: s.runners || [],
-        };
-        lrCheerSeq = 0;
-      }
-    }
-    if (main.dataset.sig !== sig) {
-      main.dataset.sig = sig;
-      if (status === 'idle') main.innerHTML = lrIdleHtml(s);
-      else if (status === 'running') main.innerHTML = lrRunningHtml(s);
-      else if (status === 'done') main.innerHTML = lrDoneHtml(s);
-    }
-    if (status === 'running') {
-      if (lrRace) setText('lrBadge', `🏁 ${lrRace.runners.length}명 질주 중!`);
-      lrStartLoop();
-      lrPositionRunners();
-      setText('lrCheerCount', s.cheerCount ?? 0);
-      const cheer = s.lastCheer;
-      if (cheer && cheer.seq && cheer.seq !== lrCheerSeq) {
-        lrCheerSeq = cheer.seq;
-        if (cheer.lane) lrSpawnCheer(cheer);
-      }
-    } else {
-      if (lrRaf) { cancelAnimationFrame(lrRaf); lrRaf = null; }
-      if (status === 'idle') {
-        setText('lrBadge', (s.candidateCount ?? 0) > 0 ? `🏁 출발 대기 · 후보 ${s.candidateCount}명` : '🏁 출발 대기');
-      } else if (status === 'done') {
-        setText('lrBadge', `🏆 골인! ${(s.winners || []).length}명 당첨`);
-      }
-    }
-  }
-
-  /* ---- 🐶 강아지 부르기 ---- */
-  function cpColHtml(e) {
-    const team = e.team && e.team.name
-      ? `<span class="cp-col-team" style="background:${esc(e.team.color)};color:${esc(e.team.textColor)}">${esc(e.team.name)}</span>` : '';
-    return `<div class="cp-col" data-slot="${esc(String(e.slot))}">
-        <div class="cp-col-score" data-score>0</div>
-        <div class="cp-col-rank" data-rank></div>
-        <div class="cp-meter"><div class="cp-meter-fill" data-fill></div></div>
-        <div class="cp-col-name">${esc(e.nickname)}${team}</div>
-      </div>`;
-  }
-
-  function cpIdleHtml(s) {
-    return `<div class="cp-idle">
-      <div class="cp-idle-dog">🐶</div>
-      <div class="cp-idle-title">“일루와~!!” 크게 외쳐 주세요!</div>
-      <div class="cp-idle-sub">MC가 <b>🎤 측정 시작</b>을 누르면 9초 동안 소리 크기를 재요.<br>마이크가 안 되면 폰의 <b>📣 손터치로 외치기!</b> 버튼을 연타!</div>
-      <div class="cp-idle-count">📱 접속 <b>${s.onlineCount ?? 0}</b>명 · 1등 +${(s.rankPoints || [150, 100, 70])[0]}점 🐶</div>
-    </div>`;
-  }
-
-  function cpMeasuringHtml(s) {
-    const cols = (s.live || []).map(cpColHtml).join('') || '<div class="cp-empty">📱 폰으로 외치면 여기에 소리 막대가 나타나요!</div>';
-    return `<div class="cp-stage">
-      <div class="cp-timerbar"><div class="cp-timerfill" id="cpBar"></div></div>
-      <div class="cp-cols" id="cpCols">${cols}</div>
-      <div class="cp-dogrow">
-        <div class="cp-dog" id="cpDog"><span class="cp-dog-bubble">왈왈! 일루와~ 🐾</span><span class="cp-dog-emoji">🐶</span></div>
-      </div>
-    </div>
-    <div class="cp-foot"><span>⏱ <b id="cpTimer">9.0</b>초</span><span>🎤 참여 <b id="cpCount">${s.liveTotal ?? 0}</b>명</span><span>마이크 안 되면 폰 버튼 연타!</span></div>`;
-  }
-
-  function cpDoneHtml(s) {
-    const res = s.results || [];
-    if (!res.length) {
-      return `<div class="cp-empty-big"><div class="cp-empty-emoji">😴</div><div class="cp-empty-title">아무도 소리를 내지 않았어요!</div><div class="cp-empty-sub">MC가 '🔁 다시 하기'를 누르면 다시 도전할 수 있어요</div></div>`;
-    }
-    const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
-    const w = res[0];
-    const others = res.slice(1, 3);
-    const rest = res.slice(3, 12);
-    const teamStats = s.teamStats || [];
-    const teamBlock = teamStats.length ? `<div class="cp-teams">${teamStats.map((t) => `
-        <div class="cp-team-row">
-          <span class="cp-team-name" style="color:${esc(t.color)}">${esc(t.name)}</span>
-          <span class="cp-team-meta">평균 <b>${t.avgScore}</b> · 최고 <b>${t.bestPeak}</b></span>
-        </div>`).join('')}</div>` : '';
-    return `<div class="cp-done">
-      <div class="cp-winner-hero">
-        <div class="cp-winner-dog">🐶</div>
-        <div class="cp-winner-info">
-          <div class="cp-winner-kicker">🐶 강아지 선택 우승!</div>
-          <div class="cp-winner-name">${esc(w.nickname)}</div>
-          <div class="cp-winner-score">소리 점수 <b>${w.score}</b> · +${w.points}점 🎉</div>
-        </div>
-      </div>
-      ${others.length ? `<div class="cp-others">${others.map((r) => `
-        <div class="cp-other-card r${r.rank}">
-          <span class="cp-other-medal">${medals[r.rank] || r.rank + '위'}</span>
-          <span class="cp-other-name">${esc(r.nickname)}</span>
-          <span class="cp-other-score">${r.score}점</span>
-          <span class="cp-other-pts">+${r.points}점</span>
-        </div>`).join('')}</div>` : ''}
-      ${rest.length ? `<div class="cp-rest">${rest.map((r) => `<span class="cp-rest-chip">${r.rank}위 ${esc(r.nickname)} · ${r.score}</span>`).join('')}</div>` : ''}
-      ${teamBlock}
-    </div>`;
-  }
-
-  function cpTickTimer() {
-    if (!state || !state.game || state.game.id !== 'call_puppy') return;
-    const g = state.game;
-    const s = g.state || {};
-    if (g.status !== 'measuring') return;
-    const now = serverNow();
-    const remain = Math.max(0, (s.endsAt || now) - now);
-    setText('cpTimer', (remain / 1000).toFixed(1));
-    const total = (s.duration || 9) * 1000;
-    const bar = $('cpBar');
-    if (bar) {
-      bar.style.width = Math.max(0, Math.min(100, remain / total * 100)) + '%';
-      bar.classList.toggle('warn', remain < 3000);
-    }
-  }
-
-  function updateCallPuppy(g, s) {
-    const main = $('cpMain');
-    if (!main) return;
-    const status = g.status;
-    const live = s.live || [];
-    const sig = [g.id, status, s.round || 0,
-      status === 'measuring' ? live.map((x) => x.slot).join(',') : '',
-      status === 'done' ? (((s.results || [])[0] || {}).nickname || '') : '',
-    ].join('|');
-    if (main.dataset.sig !== sig) {
-      main.dataset.sig = sig;
-      if (status === 'idle') main.innerHTML = cpIdleHtml(s);
-      else if (status === 'measuring') main.innerHTML = cpMeasuringHtml(s);
-      else if (status === 'done') main.innerHTML = cpDoneHtml(s);
-    }
-    if (status === 'measuring') {
-      setText('cpBadge', `🎤 측정 중! ${s.liveTotal ?? 0}명 참여`);
-      setText('cpCount', s.liveTotal ?? 0);
-      const colsEl = $('cpCols');
-      if (colsEl) {
-        colsEl.querySelectorAll('.cp-col').forEach((c) => {
-          const e = live.find((x) => String(x.slot) === c.dataset.slot);
-          const fill = c.querySelector('[data-fill]');
-          const scoreEl = c.querySelector('[data-score]');
-          const rankEl = c.querySelector('[data-rank]');
-          if (!e) { if (fill) fill.style.height = '0%'; return; }
-          const lv = Math.max(0, Math.min(100, Number(e.level) || 0));
-          if (fill) fill.style.height = Math.max(3, lv) + '%';
-          if (scoreEl) scoreEl.textContent = e.score;
-          if (rankEl) rankEl.textContent = e.rank === 1 ? '👑' : '#' + e.rank;
-          c.classList.toggle('leader', e.rank === 1);
-          c.classList.toggle('hot', lv >= 80);
-        });
-      }
-      const dog = $('cpDog');
-      if (dog) {
-        const n = Math.max(1, live.length);
-        const leader = live.find((x) => x.rank === 1);
-        const idx = leader ? live.findIndex((x) => x.slot === leader.slot) : Math.floor((n - 1) / 2);
-        const pct = n === 1 ? 50 : ((Math.max(0, idx) + 0.5) / n) * 100;
-        dog.style.left = pct + '%';
-        dog.classList.toggle('excited', !!leader);
-      }
-      cpTickTimer();
-    } else if (status === 'idle') {
-      setText('cpBadge', '🎤 측정 대기');
-    } else if (status === 'done') {
-      const res = s.results || [];
-      setText('cpBadge', res.length ? `🐶 우승! ${res[0].nickname}` : '🐶 결과');
-    }
-  }
-
-  /* ---- 🏎️ 팀 카트 레이스 ---- */
   let krRace = null;
   let krRaf = null;
   let krBoostSeq = 0;
@@ -2035,7 +1778,7 @@
         }
       }
     } else if (g.id === 'call_puppy') {
-      cpTickTimer();
+      // Park timer follows the animation clock.
     } else if (g.id === 'snowball_fight') {
       sbTickTimer();
     }

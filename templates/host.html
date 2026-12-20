@@ -7,7 +7,7 @@
   <title>🎮 QR 레크리에이션 — 무대 전광판</title>
   <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/host.css') }}">
-</head>
+<link rel="stylesheet" href="/static/css/live.css"></head>
 <body>
 <div id="host-app" class="host-app">
   <header class="topbar">
@@ -26,11 +26,12 @@
       <button class="btn ghost" id="btnQrBig" type="button">🔍 QR 크게 보기</button>
       <button class="btn ghost" id="btnDanmakuToggle" type="button">💬 탄막 ON</button>
       <button class="btn ghost" id="btnDanmakuClear" type="button">🧹 탄막 지우기</button>
+      <button class="btn ghost" id="showOnly" type="button">무대만 보기</button>
       <button class="btn ghost" id="btnFullscreen" type="button">⛶ 전체화면</button>
     </div>
   </header>
 
-  <main class="layout">
+  <button class="btn" id="backShow">MC 화면 · Esc</button><main class="layout">
     <section class="stage" id="stage" aria-live="polite"></section>
 
     <aside class="sidebar">
@@ -129,6 +130,7 @@
 </div>
 
 <script src="{{ url_for('static', filename='vendor/socket.io.min.js') }}"></script>
+<script src="/static/vendor/three.min.js"></script><script src="/static/js/park.js"></script><script src="/static/js/live.js"></script>
 <script>window.__BOOT__ = {{ boot|tojson }};</script>
 <script src="{{ url_for('static', filename='js/host.js') }}"></script>
 </body>
