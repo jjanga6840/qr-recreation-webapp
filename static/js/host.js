@@ -423,6 +423,21 @@
     }
   }
 
+  // 화면에 보이는 접속 주소 글자에서만 방 코드를 감춤 (QR·BOOT.joinUrl·방 구분 로직은 그대로)
+  function displayJoinUrl(url) {
+    const raw = String(url || '');
+    if (!raw) return '';
+    try {
+      const u = new URL(raw, location.href);
+      if (ROOM === String(BOOT.defaultRoom || ROOM)) {
+        // 기본 방은 room 파라미터 없이도 같은 방으로 들어감
+        u.searchParams.delete('room');
+        return u.toString();
+      }
+    } catch (e) { /* fall through */ }
+    return raw.replace(new RegExp(`([?&]room=)${ROOM}(?=&|$)`), '$1••••');
+  }
+
   function lobbySkeleton() {
     const qr = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
     return `<div class="stage-view lobby">
@@ -439,14 +454,14 @@
             <div class="step"><b>2</b> 닉네임 입력</div>
             <div class="step"><b>3</b> 게임 시작!</div>
           </div>
-          <div class="room-code-big">방 코드 <span>${esc(ROOM)}</span></div>
+          <div class="room-code-big room-code-ui">방 코드 <span>${esc(ROOM)}</span></div>
           <div class="lobby-count"><b id="lobbyOnline">0</b>명 접속 중 <span class="lobby-chips" id="lobbyChips"></span></div>
           <button type="button" class="btn primary lobby-big-btn">🔍 QR 크게 보기</button>
         </div>
       </div>
       <div class="join-url-wrap">
         <span class="join-url-label">📱 접속 주소</span>
-        <div class="join-url" id="lobbyJoinUrl">${esc(BOOT.joinUrl || '')}</div>
+        <div class="join-url" id="lobbyJoinUrl">${esc(displayJoinUrl(BOOT.joinUrl || ''))}</div>
       </div>
     </div>`;
   }
@@ -2025,7 +2040,7 @@
   $('footerQr').src = qrSrc;
   $('qrModalImg').src = qrSrc;
   $('qrModalCode').textContent = ROOM;
-  $('qrModalUrl').textContent = BOOT.joinUrl || '';
+  $('qrModalUrl').textContent = displayJoinUrl(BOOT.joinUrl || '');
 
   // (점검용) 개발자도구에서 연결 상태를 확인할 때 사용
   window.__qrr = { getSocket: () => socket, getState: () => state };

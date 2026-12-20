@@ -33,6 +33,8 @@ body {
 
 button { font-family: inherit; }
 .hidden { display: none !important; }
+/* 방 코드 표시는 화면에서 숨김 (요소·ID는 로직 호환을 위해 유지) */
+.room-code-ui { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
 .host-app {

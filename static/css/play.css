@@ -14,6 +14,8 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; }
 .hidden { display: none !important; }
+/* 방 코드 표시는 화면에서 숨김 (요소·ID는 로직 호환을 위해 유지) */
+.room-code-ui { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
 body.play-body {
