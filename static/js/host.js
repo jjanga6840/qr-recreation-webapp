@@ -362,6 +362,7 @@
   }
 
   /* ------------------------------------------------------------- stage */
+  Arcade.sound($('sound'));
   function renderStage() {
     const g = state.game;
     let key = 'lobby';
@@ -376,10 +377,16 @@
     }
     if (key !== stageKey) {
       stageKey = key;
-      if (g?.id !== 'call_puppy' || !$('cpMain')) mountStage();
-      if (g?.id === 'call_puppy' || g?.id === 'lucky_run') document.querySelector('.sidebar').scrollTop=0;
+      if (Arcade.accepts(g)) {
+        if (!$('arcadeStage')) {
+          $('stage').innerHTML='<canvas class="arcadeStage" id="arcadeStage"></canvas>';
+          followStage($('arcadeStage'),Arcade.mount,(view,t)=>view.draw(state.game,serverNow(),t));
+        }
+        $('arcadeStage').setAttribute('aria-label',g.name);
+      } else if (g?.id !== 'call_puppy' || !$('cpMain')) mountStage();
+      if (g) document.querySelector('.sidebar').scrollTop=0;
     }
-    updateStage();
+    if (!Arcade.accepts(g)) updateStage();
 
     // 결과/당첨/풍선 터짐 순간에만 색종이 폭발
     const popMoment = g && g.id === 'balloon_pop' && g.status === 'popped';
@@ -388,6 +395,7 @@
       || (g.id === 'kart_race' && g.status === 'done') || (g.id === 'snowball_fight' && g.status === 'done'));
     if (isResult && key !== lastConfettiKey) {
       lastConfettiKey = key;
+      if (!Arcade.accepts(g)) Arcade.win();
       burstConfetti();
     }
   }

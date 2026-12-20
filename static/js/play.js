@@ -382,6 +382,7 @@
       mountPlayStage();
       onKeyChange(prev, key);
     }
+    $('playStage').dataset.game = g?.id || '';
     updatePlayStage();
   }
 
@@ -699,8 +700,8 @@
     const meS = g.me || {};
     if (g.status === 'rolling') {
       return `<div class="p-stage-view p-center p-lucky">
-        <div class="pl-dice">🎲</div>
-        <div class="p-title">추첨 중...</div>
+        <div class="draw-ticket"><small>행운의 티켓</small><b>추첨 중</b></div>
+        <div class="p-title">당첨자를 뽑고 있어요</div>
         <div class="p-sub">두근두근! 행운의 주인공은?!</div>
         <div class="p-waiting-pill">🍀 ${s.winnersCount}명 추첨 · 당첨 시 +${s.bonus}점</div>
       </div>`;
@@ -892,7 +893,7 @@
   function colorCardHtml(s) {
     const colors = s.colors || [];
     const ink = colors.find((c) => c.key === s.color) || { name: '', hex: '#ffffff' };
-    return `<div class="pcr-card" style="--ink:${esc(ink.hex)}"><div class="pcr-word" style="color:${esc(ink.hex)}">${esc(ink.name)}</div></div>`;
+    return `<div class="pcr-card" style="--ink:${esc(ink.hex)}"><div class="pcr-word" style="color:${esc(ink.hex)}">${esc(colors.find(c => c.key === s.word)?.name || ink.name)}</div></div>`;
   }
 
   function colorButtonsHtml(colors, opts) {
@@ -918,7 +919,7 @@
         <div class="pcr-wait">
           <div class="pcr-dots">${colors.map((c) => `<i style="background:${esc(c.hex)}"></i>`).join('')}</div>
           <div class="pcr-wait-text">${locked ? '헛손질! 😵' : '준비... 👀'}</div>
-          <div class="pcr-wait-sub">${locked ? '이번 라운드는 잠겼어요!<br>다음 라운드에 다시 도전!' : '색이 나타나면 같은 색을 누르세요!<br>미리 누르면 헛손질 😵 이번 라운드 잠김!'}</div>
+          <div class="pcr-wait-sub">${locked ? '이번 라운드는 잠겼어요!<br>다음 라운드에 다시 도전!' : '글자의 뜻과 상관없이 잉크 색을 누르세요!<br>미리 누르면 헛손질 😵 이번 라운드 잠김!'}</div>
         </div>
         <div class="pcr-btns ${locked ? 'locked' : ''}">${colorButtonsHtml(colors, { disabled: locked, chosen: null })}</div>
       </div>`;
@@ -1343,6 +1344,23 @@
     }
   }
 
+  function updateRoad(s,me) {
+    const track=$('pkrTrack');
+    if (!track) return;
+    const dist=me.dist||0;
+    const y=d=>16+(d-dist)*.405;
+    track.querySelectorAll('.pkr-item').forEach((el,i)=>{
+      const item=s.items?.[i];
+      if(!item)return;
+      el.style.bottom=y(item.dist)+'%';
+      el.classList.toggle('ahead',item.dist>=dist && item.dist-dist<85 && item.lane===me.lane);
+    });
+    track.querySelector('.pkr-finish').style.bottom=y(1000)+'%';
+    const near=(s.items||[]).find(item=>item.dist>dist && item.lane===me.lane);
+    const tip=track.parentNode.querySelector('.pkr-hint');
+    if(tip && me.isDriver) tip.textContent=me.finished?'골인!':near&&near.dist-dist<135?
+      (near.kind==='boost'?'번개까지 ':'장애물까지 ')+Math.ceil(near.dist-dist)+'m':'좌우로 피하고 번개를 모으세요';
+  }
   function kartRunView(g) {
     const s = g.state || {};
     const meS = g.me || {};
@@ -1357,7 +1375,7 @@
         <div class="pkr-lane-bg l0"></div><div class="pkr-lane-bg l1"></div><div class="pkr-lane-bg l2"></div>
         <div class="pkr-finish">🏁</div>
         ${items}
-        <div class="pkr-kart ${isDriver ? 'mine' : 'team'}" id="pkrKart" style="left:${(16.7 + lane * 33.3).toFixed(1)}%;bottom:${(6 + pct * 0.82).toFixed(1)}%;--kc:${esc(kColor)}">🏎️</div>
+        <div class="pkr-kart ${isDriver ? 'mine' : 'team'}" id="pkrKart" style="left:${(16.7 + lane * 33.3).toFixed(1)}%;bottom:16%;--kc:${esc(kColor)}">🏎️</div>
       </div>`;
     const head = `<div class="pkr-head">
         <span class="pkr-title">🏎️ ${esc(meS.name || '카트 레이스')}</span>
@@ -1547,6 +1565,8 @@
           : (pct < 65 ? '계속 충전 중...'
             : (pct <= 90 ? '⚡ 골든존! 지금 떼면 슈퍼!' : (pct <= 100 ? '과충전! 빨리 떼세요!' : '💦 뭉개지려 해요!!')));
       }
+      btn.classList.toggle('sweet',pct>=65 && pct<=90);
+      btn.style.setProperty('--ball',String(.65+Math.min(100,pct)/90));
       if (pct >= 65 && !goldVib) {
         goldVib = true;
         if (navigator.vibrate) { try { navigator.vibrate(30); } catch (err) { /* ignore */ } }
@@ -1559,7 +1579,8 @@
       active = false;
       if (raf) { cancelAnimationFrame(raf); raf = null; }
       const chargeMs = Math.min(2000, Math.max(0, Math.round(performance.now() - downAt)));
-      btn.classList.remove('charging');
+      btn.classList.remove('charging','sweet');
+      btn.style.removeProperty('--ball');
       const fill = $('psbFill');
       const gauge = $('psbGauge');
       const pctEl = $('psbPct');
@@ -1774,7 +1795,7 @@
         const kart = $('pkrKart');
         if (kart) {
           if (Number.isFinite(meS.lane)) kart.style.left = (16.7 + meS.lane * 33.3).toFixed(1) + '%';
-          kart.style.bottom = (6 + pct * 0.84).toFixed(1) + '%';
+          updateRoad(s,meS);
         }
         setText('pkrGaugePct', Math.round(Number(meS.cheerGauge) || 0));
         const gf = $('pkrGaugeFill');
@@ -1880,7 +1901,7 @@
       const kart = $('pkrKart');
       if (kart) {
         if (Number.isFinite(meS.lane)) kart.style.left = (16.7 + meS.lane * 33.3).toFixed(1) + '%';
-        kart.style.bottom = (6 + pct * 0.84).toFixed(1) + '%';
+        updateRoad(s,meS);
       }
     } else if (g.id === 'snowball_fight' && g.status === 'running') {
       const remain = Math.max(0, (s.endsAt || now) - now);

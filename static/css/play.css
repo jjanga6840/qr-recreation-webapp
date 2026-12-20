@@ -713,3 +713,44 @@ input { font-family: inherit; }
 .p-snowball-won .psbw-emoji { font-size: 84px; line-height: 1; animation: plr-bounce .8s ease-in-out infinite; }
 .psbw-title { font-size: 30px; font-weight: 900; color: var(--yellow); letter-spacing: -1px; }
 .psbw-points { font-size: 30px; font-weight: 900; color: var(--green); }
+
+/* Touch feedback and a forward view of the next 200 m. */
+#playStage button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#playStage button:is(.tap-btn,.pb-pump-btn,.pkr-move,.pkr-cheer-btn,.psb-throw){touch-action:none}
+#playStage button:active:not(:disabled){filter:brightness(1.2);transform:translateY(3px) scale(.97)}
+#playStage .tap-btn{background:radial-gradient(circle at 40% 20%,#c6ffef,#5ff3ce 40%,#18b5b6);color:#0d2841;box-shadow:0 9px #0d797e,0 20px 60px #3ee6c745}
+#playStage .ox-o{background:#6feacb;color:#0b223f;box-shadow:0 7px #258a8b}
+#playStage .ox-x{background:#ff8093;color:#29152e;box-shadow:0 7px #b4406c}
+#playStage .pc-input:focus{box-shadow:0 0 0 3px #ffe679}
+#playStage .pc-submit{background:#ffe679;color:#191c32}
+#playStage .pb-pump-btn{background:linear-gradient(#ff94a8,#e84574);box-shadow:0 8px #98235d}
+#playStage .pbt-btn{background:radial-gradient(ellipse at top,#b2f3ff,#6399fb);color:#132445}
+#playStage .cr-btn{border:2px solid #ffffff70;box-shadow:inset 0 -6px #11142640}
+.pkr-track{background:#253451;isolation:isolate}
+.pkr-item{transition:bottom .09s linear;font-size:clamp(22px,4.3vh,34px)}
+.pkr-finish{top:auto;transition:bottom .09s linear}
+.pkr-item.ahead{filter:drop-shadow(0 0 5px #ffdc60);outline:2px solid #ffdc60;border-radius:8px}
+.pkr-item-obstacle.ahead{outline-color:#ff6565;filter:drop-shadow(0 0 6px #ff5555)}
+.psb-throw.sweet{background:linear-gradient(125deg,#ffda4b,#ff9b37);color:#281334;box-shadow:0 0 24px #ffbe5799}
+.psb-throw-emoji{transform:scale(var(--ball,1));transform-origin:bottom;transition:transform .07s}
+@media(orientation:landscape) and (max-height:540px){
+ .play-app:has(.pkr-driver) :is(.me-bar,.team-bar,.danmaku-bar){display:none}
+ #playStage:has(.pkr-driver){padding:0;overflow:hidden}
+ #playStage .pkr-driver{height:100dvh;display:grid;grid-template-columns:21% 58% 21%;grid-template-rows:36px 5px 1fr 30px;gap:0;box-sizing:border-box}
+ .pkr-driver .pkr-head{grid-area:1/1/2/2}
+ .pkr-driver .pkr-title{display:none}
+ .pkr-driver .pkr-progress{grid-area:1/2/2/4;align-self:center}
+ .pkr-driver .pkr-timerbar{grid-area:2/1/3/4}
+ .pkr-driver .pkr-track{grid-area:3/2/4/3;min-height:0}
+ .pkr-driver .pkr-controls{display:contents}
+ .pkr-driver .pkr-move{margin:6px;flex-direction:column;font-size:17px}
+ .pkr-driver .left{grid-area:3/1/4/2}.pkr-driver .right{grid-area:3/3/4/4}
+ .pkr-driver .pkr-hint{grid-area:4/1/5/4;align-self:center}
+}
+
+.draw-ticket{background:linear-gradient(120deg,#fff1ab,#ffbc61);color:#492040;padding:20px 48px;border-radius:18px;box-shadow:0 9px #c86a53;animation:ticketFloat 1.4s ease-in-out infinite alternate}
+.draw-ticket b,.draw-ticket small{display:block;font-weight:900}
+.draw-ticket b{font-size:34px;border-top:2px dashed #64224466;margin-top:10px;padding-top:9px}
+@keyframes ticketFloat{from{transform:rotate(-6deg)}to{transform:rotate(6deg) translateY(-10px)}}
+.play-app:has(.pkr-driver){max-width:100vw}
+@media(prefers-reduced-motion:reduce){.draw-ticket{animation:none}}
