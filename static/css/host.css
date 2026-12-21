@@ -1041,3 +1041,32 @@ button { font-family: inherit; }
 .sb-rest-chip { font-size: clamp(13px, 1.15vw, 20px); font-weight: 800; padding: 4px 14px; border-radius: 999px; background: rgba(255, 255, 255, .07); border: 1px solid rgba(255, 255, 255, .12); color: #cfd6ff; display: inline-flex; align-items: center; gap: 5px; }
 .sb-rest-chip i { width: .72em; height: .72em; border-radius: 50%; display: inline-block; }
 .sb-rest-empty { font-size: clamp(14px, 1.3vw, 23px); color: var(--muted); font-weight: 800; }
+
+/* Solo rehearsal */
+#practicePicker {
+  width:min(660px,94vw); margin:auto; padding:24px; border:1px solid #414d75;
+  border-radius:22px; background:#111a35; color:white; box-shadow:0 24px 90px #0008;
+}
+#practicePicker::backdrop { background:#05091dcb; backdrop-filter:blur(5px) }
+#practicePicker p { color:#c6d3f3; line-height:1.6; margin:12px 0 20px }
+#practiceChoices { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px }
+#practiceChoices button { justify-content:flex-start; min-height:54px; text-align:left }
+#practiceChoices button:hover, #practiceChoices button:focus-visible { border-color:#65efcf; background:#174050 }
+#practiceBar:not([hidden]) {
+  display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:12px 18px;
+  background:#101f39; border-bottom:1px solid #366073; color:#ecf8ff;
+}
+#practiceBar strong { color:#71f3cf; font-size:18px }
+#practiceGame { font:inherit; font-weight:700; color:white; background:#203654; border:1px solid #506988; border-radius:10px; padding:9px }
+#practiceStep { flex:1; min-width:170px; color:#c4d7f4 }
+.host-app.rehearsing :is(.topbar,.footer,.game-panel,.ctrl-panel,#danmaku-layer) { display:none!important }
+.host-app.rehearsing .practice-lobby { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:20px; text-align:center }
+
+.host-app.rehearsing .layout { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) }
+.host-app.rehearsing .sidebar { display:none }
+#practiceHint { display:block; font-size:14px; line-height:1.5; color:#fff; margin-top:3px }
+@media(max-width:760px) {
+  #practiceBar:not([hidden]) { gap:6px; padding:8px }
+  #practiceStep { order:5; flex-basis:100%; font-size:13px }
+  #practiceBar .btn, #practiceGame { padding:7px; font-size:13px }
+}

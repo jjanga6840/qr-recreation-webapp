@@ -10,6 +10,18 @@
 <link rel="stylesheet" href="/static/css/live.css"></head>
 <body>
 <div id="host-app" class="host-app">
+  <dialog id="practicePicker">
+    <div class="ctrl-head"><h2>혼자 연습 경기</h2><form method="dialog"><button class="btn ghost">닫기</button></form></div>
+    <p>게임을 고르면 가상 참가자 입장부터 결과 발표까지 자동으로 진행돼요.<br>실제 방과 점수에는 영향을 주지 않아요.</p>
+    <div id="practiceChoices"></div>
+  </dialog>
+  <div id="practiceBar" hidden>
+    <strong>연습 경기</strong>
+    <select id="practiceGame" aria-label="연습할 게임"></select>
+    <span id="practiceStep" role="status"></span>
+    <button class="btn ghost" id="practiceAgain">↻ 다시 시작</button>
+    <button class="btn primary" id="practiceExit">연습 종료</button>
+  </div>
   <header class="topbar">
     <div class="brand">
       <span class="brand-emoji">🎮</span>
@@ -61,7 +73,9 @@
       </section>
 
       <section class="panel game-panel">
-        <h2 class="panel-title">🎮 게임 선택</h2>
+        <div class="ctrl-head"><h2 class="panel-title">🎮 게임 선택</h2>
+          <button class="btn tiny primary" id="btnPractice" type="button">▶ 혼자 연습 경기</button>
+        </div>
         <div id="gameGrid" class="game-grid"></div>
       </section>
 
@@ -73,7 +87,6 @@
         <div id="optionRow" class="option-row"></div>
         <div id="controls" class="controls"></div>
         <div class="ctrl-foot">
-          <button class="btn tiny ghost" id="btnPractice" type="button" aria-pressed="false" title="참가자 없이 봇 10명으로 200m 카약 레이스를 그대로 재생해 봅니다 (방·서버 상태는 바뀌지 않아요)">🚣 연습 경기</button>
           <button class="btn tiny ghost" id="btnClearGame" type="button">게임 선택 해제</button>
           <button class="btn tiny danger" id="btnResetScores" type="button">점수 초기화</button>
         </div>

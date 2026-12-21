@@ -13,14 +13,6 @@ window.Arcade = (() => {
   bowling:['볼링','폰을 휘둘러 볼링공을 굴려요! 스트라이크 30점 · 만점 90점','#ffce63','#37194f']
  }
  const colors=['#73f5d2','#ff768d','#ffd567','#89baff','#c899ff','#ffac6b']
- // 🚣 연습 경기(데모) — 서버·방 상태를 건드리지 않는 클라이언트 전용 가상 레이스. mount() 가 practiceApi 를 연결한다.
- let practiceApi=null,practiceEndCb=null
- const practice={
-   start(){practiceApi&&practiceApi.start()},
-   stop(){practiceApi&&practiceApi.stop()},
-   isActive(){return !!(practiceApi&&practiceApi.isActive())},
-   onEnd(cb){practiceEndCb=cb}
- }
  const ink='#0b152e',white='#f8fbff', {sin,cos,PI,abs,min,max,round}=Math,tau=PI*2
  const clamp=(x,a=0,b=1)=>max(a,min(b,x))
  let ac,enabled=false
@@ -392,126 +384,6 @@ window.Arcade = (() => {
      }
      if(status==='running')kayWinner(s,t)
    }
-   // ================================================= 🚣 연습 경기(데모) — 전부 클라이언트에서만 도는 가상 레이스
-   // 서버·방 상태를 건드리지 않는다(emit/fetch 없음). 실제 경기와 같은 kayak()/kayWinner()/kayLabel() 를 그대로 재사용한다.
-   const PRAC_N=10,PRAC_CD=3.0,PRAC_RETURN=3.0,PRAC_DT=.02
-   const pracGauss=(t,mu,sg)=>{const q=(t-mu)/sg;return Math.exp(-(q*q))}
-   // 봇 10명: 초반 빠름·중반 돌진·막판 스퍼트·파도형 등 서로 다른 속도 프로파일
-   const PRAC_PROFILES=[
-     {name:'연습1',base:9.25,kind:'early'},                                            // 초반 빠르고 후반 처짐
-     {name:'연습2',base:8.95,kind:'mid',peak:9.8,sig:2.6,amp:2.7},                      // 중반에 치고 나감
-     {name:'연습3',base:8.75,kind:'late'},                                              // 마지막 20m 스퍼트
-     {name:'연습4',base:9.10,kind:'steady'},                                            // 꾸준한 페이스
-     {name:'연습5',base:8.95,kind:'double'},                                            // 두 번의 돌진
-     {name:'연습6',base:11.1,kind:'fade'},                                              // 초반 선두 → 점점 처짐
-     {name:'연습7',base:8.62,kind:'wave',a1:.95,p1:4.6,ph1:.3,a2:.5,p2:2.3,ph2:1.1},   // 추월 반복
-     {name:'연습8',base:8.44,kind:'wave',a1:1.05,p1:3.9,ph1:2.0,a2:.55,p2:5.3,ph2:.2}, // 추월 반복
-     {name:'연습9',base:8.55,kind:'lateMid'},                                           // 후반 스퍼트
-     {name:'연습10',base:8.46,kind:'wave',a1:1.15,p1:4.2,ph1:3.6,a2:.55,p2:2.6,ph2:1.5},
-   ]
-   // 서버 golden_color() 와 같은 황금각(137.508°) 팔레트 — 순위가 바뀌어도 색은 유지된다
-   function pracGolden(i){
-     const hue=((i*137.508)+196)%360,l=58+(i%2)*5,s=78+(i%3)*6
-     const cc=(1-Math.abs(2*l/100-1))*(s/100),x=cc*(1-Math.abs((hue/60)%2-1)),m=l/100-cc/2
-     let rgb
-     if(hue<60)rgb=[cc,x,0];else if(hue<120)rgb=[x,cc,0];else if(hue<180)rgb=[0,cc,x]
-     else if(hue<240)rgb=[0,x,cc];else if(hue<300)rgb=[x,0,cc];else rgb=[cc,0,x]
-     const hx=v=>Math.round((v+m)*255).toString(16).padStart(2,'0')
-     return '#'+hx(rgb[0])+hx(rgb[1])+hx(rgb[2])
-   }
-   function pracVel(b,t,d){
-     let v=b.base
-     switch(b.kind){
-       case 'early': v+=1.9*Math.exp(-t/4.5)-1.35*clamp((t-9)/13); break
-       case 'mid': v+=b.amp*pracGauss(t,b.peak,b.sig)+.25*sin(t*1.1+1); break
-       case 'late': if(d>178)v+=3.4; else if(d>150)v+=.9; v+=.25*sin(t*.9+2); break
-       case 'steady': v+=.42*sin(t*.95+.4)+.3*sin(t*1.7+2); break
-       case 'double': v+=2.3*pracGauss(t,6.2,1.9)+2.1*pracGauss(t,15.5,2.1); break
-       case 'fade': v-=3.9*(1-Math.exp(-t/6.5)); v+=.35*sin(t*1.3+.8); break
-       case 'wave': v+=b.a1*sin(tau*t/b.p1+b.ph1)+b.a2*sin(tau*t/b.p2+b.ph2); break
-       case 'lateMid': v+=2.2*pracGauss(t,17.5,2.2)+.25*sin(t*1.2+3); break
-     }
-     return max(2,v)
-   }
-   // 시작 시 한 번 거리 표를 미리 계산 — 완주 순서·완주 기록(finishTime)이 프레임 타이밍과 무관하게 고정된다
-   let pracBots=null
-   function pracEnsure(){
-     if(pracBots)return pracBots
-     pracBots=PRAC_PROFILES.map((p,i)=>{
-       const ts=[0],ds=[0];let t=0,d=0,fin=null
-       while(t<80){
-         const v=pracVel(p,t,d),d2=d+v*PRAC_DT
-         t+=PRAC_DT
-         if(d2>=KAY_GOAL){fin=t-PRAC_DT+((KAY_GOAL-d)/(d2-d))*PRAC_DT;d=KAY_GOAL}else d=d2
-         ts.push(t);ds.push(d)
-         if(fin!==null)break
-       }
-       const f=fin??t
-       return {i,name:p.name,prof:p,color:pracGolden(i),ts,ds,fin:f,finishTime:Math.round(f*100)/100,finishOrder:0}
-     })
-     pracBots.slice().sort((a,b)=>a.fin-b.fin).forEach((b,k)=>{b.finishOrder=k+1})
-     return pracBots
-   }
-   function pracDist(b,t){
-     if(t<=0)return 0
-     if(t>=b.fin)return KAY_GOAL
-     const n=b.ts.length
-     let i=Math.min(n-2,Math.max(0,Math.floor(t/PRAC_DT)))
-     while(i<n-2&&b.ts[i+1]<t)i++
-     const t0=b.ts[i],t1=b.ts[i+1],d0=b.ds[i],d1=b.ds[i+1]
-     return d0+(d1-d0)*(t-t0)/(t1-t0)
-   }
-   const practice={active:false,run:0,startT:null}
-   window.__kayakPractice=practice
-   function pracRows(rt){
-     const bots=pracEnsure()
-     const rows=bots.map(b=>{const finished=rt>=b.fin;return {b,finished,d:finished?KAY_GOAL:pracDist(b,rt)}})
-     // 서버 _live_ranked 와 같은 규칙: 완주자는 완주 순서 고정, 미완주자는 거리 내림차순
-     rows.sort((a,b)=>{
-       if(a.finished&&b.finished)return a.b.fin-b.b.fin
-       if(a.finished!==b.finished)return a.finished?-1:1
-       return (b.d-a.d)||(a.b.i-b.b.i)
-     })
-     let finishedCount=0,totalStrokes=0
-     const live=rows.map((r,i)=>{
-       const b=r.b
-       if(r.finished)finishedCount++
-       totalStrokes+=Math.floor(r.d)
-       const v=r.finished?0:pracVel(b.prof,rt,r.d)
-       return {nickname:b.name,color:b.color,distance:r.d,remaining:r.finished?0:max(1,KAY_GOAL-Math.floor(r.d)),rank:i+1,
-         finished:r.finished,finishTime:r.finished?b.finishTime:null,finishMs:r.finished?Math.round(b.fin*1000):null,
-         finishOrder:r.finished?b.finishOrder:null,strokeRate:r.finished?0:max(1,Math.round(v)),strokes:Math.floor(r.d)}
-     })
-     const wb=bots.slice().sort((a,b)=>a.fin-b.fin)[0]
-     const winner=rt>=wb.fin?{nickname:wb.name,finishTime:wb.finishTime,finishMs:Math.round(wb.fin*1000),color:wb.color,finishOrder:1,strokes:KAY_GOAL}:null
-     return {live,winner,finishedCount,totalStrokes}
-   }
-   function practiceFrame(t,now){
-     const p=practice
-     if(!p.active)return null
-     if(p.startT==null)p.startT=t
-     const el=t-p.startT
-     if(el<PRAC_CD){
-       const live=pracEnsure().map((b,i)=>({nickname:b.name,color:b.color,distance:0,remaining:KAY_GOAL,rank:i+1,finished:false,finishTime:null,strokeRate:0}))
-       return {id:'tap_rush',status:'countdown',practice:true,
-         state:{status:'countdown',round:100+p.run,countdown:PRAC_CD,countdownEndsAt:now+(PRAC_CD-el)*1000,startedAt:null,goal:KAY_GOAL,
-           liveTotal:PRAC_N,totalStrokes:0,finishedCount:0,winner:null,live,top10:live}}
-     }
-     const rt=el-PRAC_CD,r=pracRows(rt)
-     return {id:'tap_rush',status:'running',practice:true,
-       state:{status:'running',round:100+p.run,countdown:PRAC_CD,countdownEndsAt:0,startedAt:0,goal:KAY_GOAL,
-         liveTotal:PRAC_N,totalStrokes:r.totalStrokes,finishedCount:r.finishedCount,winner:r.winner,live:r.live,top10:r.live}}
-   }
-   function pracEndT(t){
-     const last=pracEnsure().reduce((m,b)=>Math.max(m,b.fin),0)
-     return (practice.startT??t)+PRAC_CD+last+PRAC_RETURN
-   }
-   function pracStart(){
-     pracEnsure();practice.run++;practice.active=true;practice.startT=null
-   }
-   function pracStop(){practice.active=false;practice.startT=null}
-   function pracFinish(){if(!practice.active)return;practice.active=false;practice.startT=null;practiceEndCb&&practiceEndCb()}
-   practiceApi={start:pracStart,stop:pracStop,isActive:()=>practice.active}
    function quiz(id,s,status,t,accent){
      const reveal=status==='reveal'
      if(id==='ox_quiz'){
@@ -1204,13 +1076,8 @@ window.Arcade = (() => {
        display=status==='done'?'🏆 결과':status==='idle'?'':(s.phase==='countdown'?'준비!':s.phase==='between'?'프레임 종료':max(0,((s.frameEndsAt||now)-now)/1000).toFixed(1)+'초')
      }
      if(id==='tap_rush'){
-       if(g.practice){
-         tag=status==='countdown'?'🚩 연습 경기 · 봇 10명':'🚩 연습 경기 · 실시간 1~10위'
-         display=status==='countdown'?'출발 준비!':`🏁 ${s.finishedCount||0}/${s.liveTotal||0} 완주`
-       }else{
          tag=status==='idle'?'200m · 터치 1회 = 1m':`실시간 1~10위  ·  ${s.liveTotal||0}명`
          display=status==='countdown'?'출발 준비!':status==='running'?`🏁 ${s.finishedCount||0}/${s.liveTotal||0} 완주`:''
-       }
      }
      header(title,accent,display,tag)
      if(id==='bowling'){bowl(s,status,t,now);return}
@@ -1249,22 +1116,10 @@ window.Arcade = (() => {
    }
    function draw(g,now,t){
      if(!scale)return
-     if(practice.active){
-       // 연습 모드: 실제 상태(state.game)가 무엇이든 연습 화면만 그린다 — 서버·방 상태와 무관.
-       const endT=pracEndT(t)
-       if(t>=endT){pracFinish();return}
-       const pg=practiceFrame(t,now)
-       if(!pg)return
-       drawFrame(pg,now,t)
-       // 전원 완주 후 3초 뒤 로비로 부드럽게 돌아가기 위한 페이드아웃
-       const fo=clamp((t-(endT-.55))/.55)
-       if(fo>0){c.save();c.setTransform(1,0,0,1,0,0);c.fillStyle=`rgba(5,12,24,${(fo*.94).toFixed(3)})`;c.fillRect(0,0,canvas.width,canvas.height);c.restore()}
-       return
-     }
      if(!g)return
      drawFrame(g,now,t)
    }
-   return {draw,dispose:()=>{obs.disconnect();if(practice.active){practice.active=false;practice.startT=null;practiceApi=null}}}
+   return {draw,dispose:()=>{obs.disconnect()}}
  }
- return {catalog,accepts,mount,sound,practice,win:()=>notes([523,659,784,1046])}
+ return {catalog,accepts,mount,sound,win:()=>notes([523,659,784,1046])}
 })()

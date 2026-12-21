@@ -26,6 +26,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from board import init_board as init_board_feature
 from engine import qr_svg, url_utils
 from engine.room import RoomManager
+from engine.practice import Practice
+from games.index import get_game_class
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_ROOM = re.sub(r"[^0-9A-Za-z]", "", os.environ.get("ROOM_CODE", "4829"))[:8] or "4829"
@@ -302,6 +304,45 @@ def on_player_danmaku(data):
         return room.queue_danmaku(p, (data or {}).get("text") or "", _now())
 
 
+@socketio.on("host:practice")
+def on_practice(data):
+    ctx = sid_ctx.get(request.sid)
+    if not ctx or ctx["role"] != "host" or not isinstance(data, dict):
+        return {"ok": False}
+    gid = data.get("gameId")
+    if not gid:
+        ctx.pop("practice", None)
+        return {"ok": True}
+    if not isinstance(gid, str) or not get_game_class(gid):
+        return {"ok": False}
+    ctx["practice"] = (data.get("run"), Practice(gid, _now()))
+    return {"ok": True}
+
+
+def _tick_practices(now):
+    with _sid_lock:
+        hosts = [(sid, ctx) for sid, ctx in sid_ctx.items() if "practice" in ctx]
+    for sid, ctx in hosts:
+        current = ctx.get("practice")
+        if not current:
+            continue
+        run, demo = current
+        try:
+            demo.step(now)
+            payload = {"run": run, "state": demo.room.host_payload(now)}
+        except Exception:
+            app.logger.exception("Practice failed: %s", demo.game_id)
+            payload = {"run": run, "error": True}
+        with _sid_lock:
+            if ctx.get("practice") is not current:
+                continue
+            if demo.finished or payload.get("error") or now - demo.created > 300:
+                ctx.pop("practice", None)
+                if not demo.finished:
+                    payload["error"] = True
+        socketio.emit("practice:state", payload, to=sid)
+
+
 @socketio.on("host:action")
 def on_host_action(data):
     ctx = sid_ctx.get(request.sid)
@@ -321,6 +362,7 @@ def _tick_loop():
     while True:
         try:
             now = _now()
+            _tick_practices(now)
             for room in list(manager.rooms.values()):
                 try:
                     room.tick(now)

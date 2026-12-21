@@ -216,15 +216,14 @@ def test_http_and_proxy(port):
     r = requests.get(f"{base}/screen?room=4829", timeout=5)
     check(r.status_code == 200 and "무대 전광판" in r.text, "/screen 별칭 동작", r.status_code)
 
-    # 🚣 연습 경기(데모) — 클라이언트 전용. ?practice=1 로 열어도 같은 무대 화면 + 연습 버튼/스크립트 제공
+    # 전 게임 연습 경기 선택 및 자동 시작
     r = requests.get(f"{base}/host?room=4829&practice=1", timeout=5)
     check(r.status_code == 200 and "무대 전광판" in r.text and 'id="btnPractice"' in r.text and "연습 경기" in r.text,
           "/host?practice=1 렌더링 · 연습 경기 버튼", r.status_code)
-    arc = requests.get(f"{base}/static/js/arcade.js", timeout=5)
-    check(arc.status_code == 200 and "PRAC_PROFILES" in arc.text and "연습 경기" in arc.text and "practice" in arc.text,
-          "arcade.js 연습 경기(클라이언트 전용 가상 레이스) 로직 포함", arc.status_code)
+    check('id="practicePicker"' in r.text and 'id="practiceExit"' in r.text,
+          "연습 경기 선택 및 종료", r.status_code)
     hjs = requests.get(f"{base}/static/js/host.js", timeout=5)
-    check(hjs.status_code == 200 and "btnPractice" in hjs.text and "practiceAuto" in hjs.text and "Arcade.practice" in hjs.text,
+    check(hjs.status_code == 200 and "btnPractice" in hjs.text and "practiceAuto" in hjs.text and "host:practice" in hjs.text,
           "host.js 연습 경기 버튼 · ?practice=1 자동 시작 훅", hjs.status_code)
 
     cfg_new = requests.get(f"{base}/api/config?room=7777", timeout=5).json()

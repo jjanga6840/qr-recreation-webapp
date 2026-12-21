@@ -38,6 +38,7 @@
     joinHost();
   });
   socket.on('disconnect', () => {
+    stopPractice();
     $('reconnectBar').classList.remove('hidden');
     $('connDot').classList.add('off');
   });
@@ -61,18 +62,28 @@
 
   function setState(st) {
     if (!st) return;
+    realState = st;
+    if (practiceId) {
+      if (liveGame(st.game)) stopPractice('실제 경기가 시작되어 연습을 종료했어요');
+      return;
+    }
+    paintState(st);
+  }
+
+  function paintState(st) {
     state = st;
     clockOffset = (st.serverNow || Date.now()) - Date.now();
     renderAll();
     // ?practice=1 — 로비에서 자동으로 연습 경기를 한 번 시작 (시연·촬영용)
     if (practiceAuto && !practiceAutoDone) {
       practiceAutoDone = true;
-      setTimeout(() => startPractice(), 60);
+      setTimeout(() => startPractice(practiceAuto === '1' ? 'tap_rush' : practiceAuto), 60);
     }
   }
 
   /* ------------------------------------------------------------- actions */
   function sendAction(action, payload, onOk) {
+    if (practiceId) return;
     socket.emit('host:action', { action, payload: payload || {} }, (res) => {
       if (res && res.ok === false) toast(res.message || '지금은 할 수 없어요');
       else if (res && onOk) onOk(res);
@@ -80,6 +91,7 @@
   }
 
   function onSelectGame(gameId) {
+    if (practiceId) return startPractice(gameId);
     const g = state && state.game;
     if (g && g.id === gameId) return;
     const active = g && !['idle', 'result', 'done'].includes(g.status);
@@ -113,8 +125,10 @@
     renderTeamTopbar();
     renderLeaderboard();
     renderTeamPanel();
-    renderGameGrid();
-    renderControls();
+    if (!practiceId) {
+      renderGameGrid();
+      renderControls();
+    }
     renderNames();
     renderStage();
   }
@@ -369,57 +383,79 @@
   /* ------------------------------------------------------------- stage */
   Arcade.sound($('sound'));
 
-  // 🚣 연습 경기(데모) — 서버·방 상태를 건드리지 않는 클라이언트 전용 연습 레이스
-  let practiceAuto = new URLSearchParams(location.search).get('practice') === '1';
+  const practiceAuto = new URLSearchParams(location.search).get('practice');
   let practiceAutoDone = false;
-  function ensureArcadeStage() {
-    if (!$('arcadeStage')) {
-      $('stage').innerHTML = '<canvas class="arcadeStage" id="arcadeStage"></canvas>';
-      followStage($('arcadeStage'), Arcade.mount, (view, t) => view.draw(state ? state.game : null, serverNow(), t));
+  let realState = null;
+  let practiceId = '';
+  let run = 0;
+  const liveGame = g => g && !['idle', 'result', 'done'].includes(g.status);
+  function startPractice(id) {
+    if (!realState || !socket.connected) return toast('연결 후 다시 시도해 주세요');
+    if (liveGame(realState.game)) return toast('실제 경기가 끝난 뒤 연습할 수 있어요');
+    const games = realState.gamesMeta;
+    if (!games.some(g => g.id === id)) return toast('연습할 게임을 찾을 수 없어요');
+    const ticket = ++run;
+    practiceId = id;
+    stageKey = lastConfettiKey = '';
+    $('practiceGame').innerHTML = games.map(g =>
+      '<option value="' + esc(g.id) + '">' + esc(g.emoji + ' ' + g.name) + '</option>').join('');
+    $('practiceGame').value = id;
+    $('practiceStep').textContent = '준비 중…';
+    $('practiceBar').hidden = false;
+    $('host-app').classList.add('rehearsing');
+    socket.timeout(5000).emit('host:practice', {gameId:id, run:ticket}, (err, reply) => {
+      if (ticket === run && (err || !reply?.ok)) stopPractice('연습을 시작하지 못했어요');
+    });
+  }
+  function stopPractice(message) {
+    if (!practiceId) return;
+    ++run;
+    practiceId = '';
+    if (socket.connected) socket.emit('host:practice', {});
+    $('practiceBar').hidden = true;
+    $('host-app').classList.remove('rehearsing');
+    stageKey = lastConfettiKey = '';
+    paintState(realState);
+    if (message) toast(message);
+  }
+  socket.on('practice:state', packet => {
+    if (!practiceId || packet.run !== run) return;
+    if (packet.error) return stopPractice('연습을 계속할 수 없어요');
+    const st = packet.state;
+    const status = st.game?.status;
+    const label = {idle:'게임 준비', countdown:'곧 출발', question:'문제 풀이', reveal:'정답 공개',
+      waiting:'신호 대기', signal:'색상 선택', popped:'풍선 성공!', rolling:'추첨 중',
+      done:'결과 발표', result:'결과 발표', measuring:'측정 중'};
+    $('practiceStep').textContent = '가상 참가자 ' + st.onlineCount + '명 · ' +
+      (!st.game ? '입장 중' : label[status] || '경기 중');
+    const hint = document.createElement('span');
+    hint.id = 'practiceHint';
+    hint.textContent = realState.gamesMeta.find(g => g.id === practiceId)?.description || '';
+    $('practiceStep').append(hint);
+    paintState(st);
+  });
+  $('practiceGame').onchange = e => startPractice(e.target.value);
+  $('practiceAgain').onclick = () => startPractice(practiceId);
+  $('practiceExit').onclick = () => stopPractice();
+  $('btnPractice').onclick = () => {
+    if (!realState) return;
+    if (liveGame(realState.game)) return toast('실제 경기가 끝난 뒤 연습할 수 있어요');
+    const grid = $('practiceChoices');
+    grid.replaceChildren();
+    for (const g of realState.gamesMeta) {
+      const button = document.createElement('button');
+      button.className = 'btn ghost';
+      button.textContent = g.emoji + ' ' + g.name;
+      button.onclick = () => {
+        $('practicePicker').close();
+        startPractice(g.id);
+      };
+      grid.append(button);
     }
-    $('arcadeStage').setAttribute('aria-label', '🚣 연습 경기 (데모)');
-  }
-  function setPracticeBtn() {
-    const b = $('btnPractice');
-    if (!b) return;
-    const on = Arcade.practice.isActive();
-    b.textContent = on ? '⏹ 연습 경기 끝내기' : '🚣 연습 경기';
-    b.classList.toggle('primary', on);
-    b.setAttribute('aria-pressed', String(on));
-  }
-  function startPractice() {
-    const g = state && state.game;
-    if (g && !['idle', 'result', 'done'].includes(g.status)) {
-      toast('실제 경기가 진행 중이에요 — 끝난 뒤에 연습 경기를 켜 주세요');
-      return;
-    }
-    ensureArcadeStage();
-    Arcade.practice.start();
-    setPracticeBtn();
-  }
-  function stopPractice() {
-    Arcade.practice.stop();
-    setPracticeBtn();
-    stageKey = '';
-    renderStage();
-  }
-  // 전원 완주 후 약 3초 뒤 자동 종료 → 로비/대기 화면으로 복귀
-  Arcade.practice.onEnd(() => { setPracticeBtn(); stageKey = ''; renderStage(); });
-
+    $('practicePicker').showModal();
+  };
   function renderStage() {
     const g = state.game;
-    if (Arcade.practice.isActive()) {
-      // 연습 중 실제(서버) 경기가 시작되면 연습은 즉시 중단하고 실제 경기를 그린다
-      if (g && !['idle', 'result', 'done'].includes(g.status)) {
-        Arcade.practice.stop();
-        setPracticeBtn();
-        stageKey = '';
-      } else {
-        // 연습 중에는 실제 상태 페인트가 연습 화면을 덮어쓰지 않는다
-        ensureArcadeStage();
-        return;
-      }
-    }
     let key = 'lobby';
     if (g) {
       const s = g.state || {};
@@ -503,6 +539,11 @@
   }
 
   function lobbySkeleton() {
+    if (practiceId) return `<div class="stage-view practice-lobby">
+      <div class="lobby-kicker">연습 경기 · 자동 진행</div>
+      <h1 class="lobby-title">가상 참가자 <span class="grad"><b id="lobbyOnline">0</b>명</span></h1>
+      <div id="lobbyChips" class="lobby-chips"></div>
+      <p>입장이 끝나면 경기가 자동으로 시작돼요.</p></div>`;
     const qr = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
     return `<div class="stage-view lobby">
       <div class="lobby-main">
@@ -2041,10 +2082,6 @@
   $('btnFullscreen').onclick = () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
     else document.exitFullscreen?.().catch(() => {});
-  };
-  $('btnPractice').onclick = () => {
-    if (Arcade.practice.isActive()) stopPractice();
-    else startPractice();
   };
   $('btnClearGame').onclick = () => {
     if (!state || !state.game) return;
