@@ -532,6 +532,7 @@
 
   function renderPosts() {
     if (!meta) return;
+    renderPending();
     const root = $('postsRoot');
     const layout = ['wall', 'columns', 'timeline'].includes(meta.layout) ? meta.layout : 'wall';
     root.className = 'posts-root layout-' + layout;
