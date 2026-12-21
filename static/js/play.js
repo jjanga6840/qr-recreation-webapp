@@ -22,6 +22,10 @@
   let localTaps = 0;
   let ptLiveInit = false;
   let ptLiveSig = '';
+  let ptFinished = false;
+  let ptFinishTime = null;
+  let ptKayak = null;
+  let ptKayakRaf = null;
   let localPumps = 0;
   let joinBusy = false;
   let toastTimer = null;
@@ -389,7 +393,7 @@
   }
 
   function onKeyChange(prev, key) {
-    if (key.includes('|tap_rush|countdown')) { localTaps = 0; ptLiveInit = false; ptLiveSig = ''; }
+    if (key.includes('|tap_rush|countdown')) { localTaps = 0; ptLiveInit = false; ptLiveSig = ''; ptFinished = false; ptFinishTime = null; ptKayak = null; }
     if (key.includes('|balloon_pop|countdown')) localPumps = 0;
     if (key.includes('|lucky_draw|done')) {
       const g = state.game;
@@ -415,7 +419,7 @@
       stage.innerHTML = waitingSkeleton(g); return;
     }
     switch (g.id) {
-      case 'tap_rush': stage.innerHTML = tapView(g); bindTap(g); break;
+      case 'tap_rush': stage.innerHTML = kayakView(g); bindKayak(g); break;
       case 'ox_quiz': stage.innerHTML = oxView(g); bindOx(); break;
       case 'chosung_quiz': stage.innerHTML = choView(g); bindCho(); break;
       case 'lucky_draw': stage.innerHTML = luckyView(g); break;
@@ -452,122 +456,308 @@
     </div>`;
   }
 
-  /* ---- Tap Rush ---- */
-  function tapView(g) {
+  /* ---- 🚣 200m 카약 레이스 ---- */
+  function kayakView(g) {
     const s = g.state || {};
     const meS = g.me || {};
+    const goal = Number(s.goal) || 200;
     if (g.status === 'countdown') {
-      return `<div class="p-stage-view p-center">
+      return `<div class="p-stage-view p-center p-kayak-countdown">
+        <div class="p-emoji">🚣</div>
         <div class="p-big-num" id="ptCountdownNum">3</div>
-        <div class="p-title">곧 시작!</div>
-        <div class="p-sub">버튼을 준비하세요 ⚡<br>${s.duration}초 동안 최대한 많이!</div>
+        <div class="p-title">곧 출발!</div>
+        <div class="p-sub">터치 1회 = 1m!<br>가장 먼저 <b>200m</b> 결승선을 통과하세요</div>
       </div>`;
     }
     if (g.status === 'running') {
-      const myTaps = Number(meS.taps) || 0;
-      const live = s.live || [];
-      const leaderTaps = Number(live[0] && live[0].taps) || 0;
-      const gaugePct = leaderTaps > 0 ? Math.max(0, Math.min(100, Math.round(myTaps / leaderTaps * 100))) : 0;
+      const dist = Math.min(goal, Math.max(localTaps, Number(meS.distance) || 0));
+      const finished = !!meS.finished || ptFinished || dist >= goal;
+      const ft = meS.finishTime ?? ptFinishTime;
       const total = s.liveTotal ?? ((state && state.totalPlayers) || 0);
-      return `<div class="p-stage-view p-tap">
-        <div class="pt-head">
-          <span class="pt-title">⚡ 광클 배틀</span>
-          <span class="pt-timer" id="ptTimer">${s.duration || 15}초</span>
-        </div>
-        <div class="pt-timerbar"><div id="ptTimerFill"></div></div>
-        <div class="pt-stats">
-          <div class="pt-stat">
-            <span class="pt-stat-label">내 탭</span>
-            <div class="pt-stat-val"><b id="ptCount">${myTaps}</b><small>회</small></div>
+      const color = meS.color || '#38bdf8';
+      const pct = Math.min(100, Math.round(dist / goal * 100));
+      const remainTxt = finished ? (ft != null ? Number(ft).toFixed(2) : '--') : Math.max(0, goal - dist);
+      const unitTxt = finished ? '초' : 'm';
+      const labelTxt = finished ? '완주!' : '남은 거리';
+      return `<div class="p-stage-view p-kayak" id="pkRoot" style="--pkc:${esc(color)}">
+        <div class="pk-top">
+          <div class="pk-card pk-rank">
+            <span class="pk-label">내 순위</span>
+            <div class="pk-rank-line"><b id="pkRank">${meS.rank ?? '-'}</b><small>위</small><i>/</i><span>전체 <b id="pkTotal">${total}</b>명</span></div>
           </div>
-          <div class="pt-stat pt-stat-rank">
-            <span class="pt-stat-label">내 순위</span>
-            <div class="pt-stat-val"><b id="ptRank">${meS.liveRank ?? '-'}</b><small>위</small><span class="pt-rank-total">/ 전체 <b id="ptTotal">${total}</b>명</span></div>
+          <div class="pk-card pk-dist${finished ? ' done' : ''}" id="pkDistCard">
+            <span class="pk-label" id="pkDistLabel">${labelTxt}</span>
+            <div class="pk-dist-line"><b id="pkRemain">${remainTxt}</b><small id="pkRemainUnit">${unitTxt}</small></div>
           </div>
         </div>
-        <div class="pt-gauge">
-          <div class="pt-gauge-head"><span>내 게이지</span><b id="ptGaugePct">${gaugePct}%</b></div>
-          <div class="pt-gauge-track"><div id="ptGaugeFill" style="width:${gaugePct}%"></div></div>
+        <div class="pk-progress" aria-hidden="true">
+          <div class="pk-progress-track"><i id="pkProgressFill" style="width:${pct}%"></i><span class="pk-flag">🏁</span></div>
+          <div class="pk-progress-labels"><span>0m</span><span>50m</span><span>100m</span><span>150m</span><span>200m</span></div>
         </div>
-        <div class="pt-live-head"><span>전체 순위</span><small id="ptLiveMeta">전체 ${total}명</small></div>
-        <div class="pt-live" id="ptLive"></div>
-        <button class="tap-btn" id="tapBtn" type="button">
-          <span class="tap-btn-emoji">👆</span>
-          <span class="tap-btn-label">연타!!</span>
+        <button class="pk-touch${finished ? ' done' : ''}" id="tapBtn" type="button"${finished ? ' disabled' : ''} aria-label="터치해서 노 젓기">
+          <canvas id="pkKayakCanvas" class="pk-canvas"></canvas>
+          <span class="pk-fin-badge${finished ? ' show' : ''}" id="pkFinishBadge">${finished ? `🏁 완주!${ft != null ? ' ' + Number(ft).toFixed(2) + '초' : ''}` : ''}</span>
+          <span class="pk-touch-glow" aria-hidden="true"></span>
+          <span class="pk-touch-hint" id="pkTouchHint">${finished ? '다른 선수들의 경주를 지켜보세요 🎉' : '👆 연타해서 노 저어요!'}</span>
+          <span class="pk-touch-sub" id="pkTouchSub">${finished ? '' : '터치 1회 = 1m'}</span>
         </button>
+        <div class="pk-live-head"><span>🏁 전체 순위</span><small id="ptLiveMeta">전체 ${total}명</small></div>
+        <div class="pt-live pk-live" id="ptLive"><div class="ptl-empty">순위를 불러오는 중…</div></div>
       </div>`;
     }
     if (g.status === 'result') {
       const r = meS.result;
       if (!r) {
         return `<div class="p-stage-view p-center">
-          <div class="p-emoji">😴</div>
-          <div class="p-title">이번엔 탭을 못 했어요!</div>
+          <div class="p-emoji">🚣</div>
+          <div class="p-title">레이스 종료!</div>
           <div class="p-sub">다음 게임에서 꼭 참여해 보세요!</div>
         </div>`;
       }
       const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
       return `<div class="p-stage-view p-center p-result-card">
         <div class="p-emoji">${medals[r.rank] || '🏁'}</div>
-        <div class="p-title">광클 결과!</div>
-        <div class="prc-main"><b>${r.taps}</b>회 · <b>${r.rank}위</b></div>
+        <div class="p-title">카약 레이스 결과!</div>
+        <div class="prc-main"><b>${r.rank}위</b> / 전체 ${s.liveTotal ?? 0}명</div>
         <div class="prc-breakdown">
-          <span>탭 ${r.taps}점</span>
+          <span>${r.finished ? `완주 ${Number(r.finishTime || 0).toFixed(2)}초` : `${r.distance}m`}</span>
           <span>보너스 +${r.bonus}점</span>
           <span class="total">+${r.points}점 획득!</span>
         </div>
-        <div class="p-tip">최종 등수는 무대 화면에서 확인하세요 🏆</div>
+        <div class="p-tip">최종 순위는 무대 화면에서 확인하세요 🏆</div>
       </div>`;
     }
     return waitingSkeleton(g);
   }
 
-  function bindTap(g) {
+  function bindKayak(g) {
     if (g.status !== 'running') return;
-    localTaps = (g.me && g.me.taps) || 0;
+    const meS = g.me || {};
+    const goal = Number((g.state || {}).goal) || 200;
+    localTaps = Math.max(0, Number(meS.distance) || 0);
+    ptFinished = !!meS.finished;
+    ptFinishTime = meS.finishTime ?? null;
     ptLiveInit = false;
     ptLiveSig = '';
+    ptKayak = {
+      phase: 0, target: 0, taps: [], rate: 0, goal,
+      color: meS.color || '#38bdf8',
+      fx: window.KayakArt ? window.KayakArt.makeFx() : null,
+      last: 0, moving: false, finished: ptFinished, finishTime: ptFinishTime, acc: 0,
+      localRank: meS.rank ?? null,
+    };
     const btn = $('tapBtn');
-    if (btn) btn.addEventListener('pointerdown', onTapPress);
+    if (btn) {
+      btn.addEventListener('pointerdown', onKayakTap);
+      btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
+    startKayakLoop();
   }
 
-  function updateTapGauge(g, myTaps) {
-    const s = (g && g.state) || {};
-    const mine = myTaps == null ? localTaps : myTaps;
-    const leaderTaps = Math.max(Number(s.live && s.live[0] && s.live[0].taps) || 0, mine);
-    const pct = leaderTaps > 0 ? Math.max(0, Math.min(100, Math.round(mine / leaderTaps * 100))) : 0;
-    setText('ptGaugePct', pct + '%');
-    const fill = $('ptGaugeFill');
-    if (fill) fill.style.width = pct + '%';
+  function startKayakLoop() {
+    if (ptKayakRaf) return;
+    const step = (nowMs) => {
+      const cv = $('pkKayakCanvas');
+      if (!cv || !cv.isConnected || !ptKayak) { ptKayakRaf = null; return; }
+      try { drawKayakCanvas(cv, nowMs); } catch (err) { /* 캔버스 오류가 게임을 막지 않게 */ }
+      ptKayakRaf = requestAnimationFrame(step);
+    };
+    ptKayakRaf = requestAnimationFrame(step);
   }
 
-  function renderTapLive(g) {
+  function drawKayakCanvas(cv, nowMs) {
+    const A = window.KayakArt;
+    if (!A || !ptKayak) return;
+    const a = ptKayak;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cw = cv.clientWidth || 340;
+    const ch = cv.clientHeight || 180;
+    const pw = Math.round(cw * dpr), ph = Math.round(ch * dpr);
+    if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const t = nowMs / 1000;
+    const dt = a.last ? Math.min(0.05, Math.max(0, (nowMs - a.last) / 1000)) : 0.016;
+    a.last = nowMs;
+
+    // 최근 0.9초 터치 속도
+    while (a.taps.length && nowMs - a.taps[0] > 900) a.taps.shift();
+    const rawRate = a.taps.length / 0.9;
+    a.rate += (rawRate - a.rate) * (1 - Math.exp(-dt * 9));
+    if (rawRate === 0 && a.rate < 0.3) a.rate = 0;
+
+    // 터치 1회 = 반 주기(왼쪽/오른쪽 교대 스트로크)
+    const prevStroke = Math.floor(a.phase * 2 + 1e-9);
+    const wasMoving = a.moving;
+    const gap = a.target - a.phase;
+    if (gap > 0.0008) a.phase += Math.min(gap, dt * 16 + 0.015);
+    a.moving = (a.target - a.phase) > 0.0008;
+    const strokeNow = Math.floor(a.phase * 2 + 1e-9);
+
+    const goal = a.goal || 200;
+    const dist = Math.min(goal, Math.max(localTaps, 0));
+    const finished = a.finished || ptFinished || dist >= goal;
+    const boost = !finished && dist >= 180;
+    const k0 = 1.5;
+    const bx = cw * 0.30, by = ch * 0.45 + Math.sin(t * 2.2) * 1.4;
+
+    if (a.moving && (!wasMoving || strokeNow !== prevStroke)) {
+      const side = strokeNow % 2 === 0 ? 'left' : 'right';
+      const e = A.bladeEntry(side);
+      A.spawnSplash(a.fx, bx + e.x * k0, by + e.y * k0, k0, { boost, color: a.color });
+    }
+    A.stepFx(a.fx, dt);
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    A.drawWater(ctx, 0, 0, cw, ch, t, { flow: 26 + Math.min(a.rate, 12) * 5, top: '#0a3f66', mid: '#0f5c86', bot: '#0a3a5e' });
+    // 위쪽 강둑 띠
+    ctx.fillStyle = 'rgba(16, 78, 70, .5)'
+    ctx.fillRect(0, 0, cw, 14)
+    ctx.fillStyle = 'rgba(170, 240, 200, .18)'
+    for (let i = 0; i < 14; i++) {
+      const gx = (i * 41 + 17) % cw
+      ctx.beginPath(); ctx.ellipse(gx, 4 + (i % 3) * 3, 8, 2.2, 0, 0, Math.PI * 2); ctx.fill()
+    }
+
+    // 거리 마커 · 마지막 20m 골드 구간 · 결승선 (내 카약 기준으로 흘러간다)
+    const pxPerM = (cw - bx - 22) / goal;
+    const markX = (m) => bx + (m - dist) * pxPerM;
+    const x180 = markX(180), x200 = markX(200);
+    if (x200 > bx - 10) {
+      const gx0 = Math.max(0, x180), gx1 = Math.min(cw, x200);
+      if (gx1 > gx0) {
+        const sh = .5 + .5 * Math.sin(t * 3.4);
+        const gr = ctx.createLinearGradient(gx0, 0, gx1, 0);
+        gr.addColorStop(0, 'rgba(255,209,102,.04)')
+        gr.addColorStop(1, `rgba(255,209,102,${(.16 + sh * .1).toFixed(3)})`)
+        ctx.fillStyle = gr; ctx.fillRect(gx0, 14, gx1 - gx0, ch - 14);
+      }
+    }
+    for (const m of [50, 100, 150]) {
+      const mx = markX(m);
+      if (mx < 6 || mx > cw - 4) continue;
+      ctx.save(); ctx.setLineDash([5, 6]); ctx.beginPath(); ctx.moveTo(mx, 14); ctx.lineTo(mx, ch)
+      ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(220,245,255,.22)'; ctx.stroke(); ctx.restore()
+      ctx.font = '900 11px "Malgun Gothic","Apple SD Gothic Neo",sans-serif'
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = 'rgba(205,240,255,.85)'
+      ctx.fillText(m + 'm', mx, 23)
+      ctx.fillStyle = 'rgba(4,20,32,.5)'; ctx.beginPath(); ctx.arc(mx, ch - 10, 4.5, 0, Math.PI * 2); ctx.fill()
+      ctx.fillStyle = (m / 50) % 2 ? '#f8fbff' : '#ff6b6b'; ctx.beginPath(); ctx.arc(mx, ch - 11, 3.2, 0, Math.PI * 2); ctx.fill()
+    }
+    const fx2 = markX(200);
+    if (fx2 > -20 && fx2 < cw + 20) {
+      const cell = 7, n = Math.ceil((ch - 14) / cell);
+      for (let i = 0; i < n; i++) for (let j = 0; j < 2; j++) {
+        ctx.fillStyle = (i + j) % 2 ? '#f8fbff' : '#0b152e';
+        ctx.fillRect(fx2 - cell + j * cell, 14 + i * cell, cell, Math.min(cell, ch - (14 + i * cell)));
+      }
+      ctx.font = '900 12px "Malgun Gothic","Apple SD Gothic Neo",sans-serif'
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+      const pw2 = ctx.measureText('🏁 200m').width + 12
+      ctx.fillStyle = 'rgba(8, 22, 36, .72)'
+      ctx.beginPath(); ctx.roundRect(fx2 - pw2 / 2, 17, pw2, 17, 8); ctx.fill()
+      ctx.fillStyle = '#ffe066'; ctx.fillText('🏁 200m', fx2, 26)
+    }
+
+    // 잔물결 → 내 카약 → 물보라
+    A.drawRipples(ctx, a.fx);
+    if (a.rate > 0.5 && !finished) {
+      a.acc = (a.acc || 0) + dt * (0.9 + Math.min(a.rate, 12) * 0.3);
+      while (a.acc >= 1) { a.acc -= 1; A.spawnWake(a.fx, bx - 44 * k0, by + 2, k0, a.rate); }
+    }
+    A.drawBoat(ctx, {
+      x: bx, y: by, k: k0, color: a.color, c: a.phase,
+      active: a.moving && !finished, finished, boost,
+      wake: finished ? 0 : Math.min(1, a.rate / 9), t,
+    });
+    A.drawSplashes(ctx, a.fx);
+
+    if (finished) {
+      const pz = (nowMs % 1400) / 1400;
+      ctx.save(); ctx.globalAlpha = 0.75 * (1 - pz);
+      for (let i = 0; i < 8; i++) {
+        const ang = i * Math.PI / 4 + pz * 2;
+        ctx.fillStyle = i % 2 ? '#ffe066' : '#ffffff';
+        ctx.beginPath(); ctx.arc(bx + Math.cos(ang) * (50 + pz * 70), by + Math.sin(ang) * (30 + pz * 36), 2.6 * (1 - pz), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function renderKayakTop(g) {
+    if (!g) g = state && state.game;
+    if (!g || g.id !== 'tap_rush') return;
+    const s = g.state || {}, meS = g.me || {};
+    const goal = Number(s.goal) || 200;
+    const serverDist = Number(meS.distance) || 0;
+    const dist = Math.min(goal, Math.max(localTaps, serverDist));
+    const finished = !!meS.finished || ptFinished || dist >= goal;
+    const ft = meS.finishTime ?? ptFinishTime;
+    const total = s.liveTotal ?? ((state && state.totalPlayers) || 0);
+    setText('pkRank', meS.rank ?? (ptKayak && ptKayak.localRank) ?? '-');
+    setText('pkTotal', total);
+    setText('ptLiveMeta', `전체 ${total}명`);
+    const card = $('pkDistCard'), lb = $('pkDistLabel'), rv = $('pkRemain'), un = $('pkRemainUnit');
+    if (card) card.classList.toggle('done', finished);
+    if (lb) lb.textContent = finished ? '완주!' : '남은 거리';
+    if (rv) rv.textContent = finished ? (ft != null ? Number(ft).toFixed(2) : '--') : String(Math.max(0, goal - dist));
+    if (un) un.textContent = finished ? '초' : 'm';
+    const fill = $('pkProgressFill');
+    if (fill) fill.style.width = Math.min(100, Math.round(dist / goal * 100)) + '%';
+    const btn = $('tapBtn');
+    if (btn) {
+      btn.classList.toggle('done', finished);
+      btn.disabled = finished;
+    }
+    const badge = $('pkFinishBadge');
+    if (badge) {
+      badge.classList.toggle('show', finished);
+      badge.textContent = finished ? `🏁 완주!${ft != null ? ' ' + Number(ft).toFixed(2) + '초' : ''}` : '';
+    }
+    setText('pkTouchHint', finished ? '다른 선수들의 경주를 지켜보세요 🎉' : '👆 연타해서 노 저어요!');
+    setText('pkTouchSub', finished ? '' : '터치 1회 = 1m');
+  }
+
+  function markKayakFinished(ft) {
+    ptFinished = true;
+    if (ft != null) ptFinishTime = Number(ft);
+    const goal = Number((state && state.game && state.game.state && state.game.state.goal)) || 200;
+    localTaps = goal;
+    if (ptKayak) {
+      ptKayak.finished = true;
+      if (ptFinishTime != null) ptKayak.finishTime = ptFinishTime;
+    }
+    const btn = $('tapBtn');
+    if (btn && btn.classList.contains('pk-touch')) btn.disabled = true;
+  }
+
+  function renderKayakLive(g) {
     const liveEl = $('ptLive');
     if (!liveEl) return;
     const s = (g && g.state) || {};
     const list = s.live || [];
+    const goal = Number(s.goal) || 200;
     const myNick = (state && state.you && state.you.nickname) || '';
-    const sig = myNick + '|' + list.map((x) => `${x.rank}:${x.nickname}:${x.taps}`).join('|');
+    const sig = myNick + '|' + list.map((x) => `${x.rank}:${x.nickname}:${x.distance}:${x.finished ? x.finishTime : ''}:${x.color}`).join('|');
     if (sig === ptLiveSig) return;
     const keep = liveEl.scrollTop;
     ptLiveSig = sig;
-    const best = Math.max(1, Number(list[0] && list[0].taps) || 0);
     if (!list.length) {
       liveEl.innerHTML = '<div class="ptl-empty">참가자를 기다리는 중…</div>';
       return;
     }
     liveEl.innerHTML = list.map((x) => {
       const rank = Number(x.rank) || 0;
-      const taps = Number(x.taps) || 0;
+      const dist = Number(x.distance) || 0;
       const mine = x.nickname === myNick;
-      const zero = taps <= 0;
-      const pct = taps > 0 ? Math.max(3, Math.round(taps / best * 100)) : 0;
+      const pct = Math.min(100, Math.round(dist / goal * 100));
+      const val = x.finished ? `완주 ${Number(x.finishTime || 0).toFixed(2)}s` : `${Math.max(0, x.remaining ?? (goal - dist))}m`;
       const medal = rank === 1 ? ' r1' : rank === 2 ? ' r2' : rank === 3 ? ' r3' : '';
-      return `<div class="ptl-row${mine ? ' me' : ''}${zero ? ' zero' : ''}">
+      return `<div class="ptl-row${mine ? ' me' : ''}${x.finished ? ' fin' : ''}">
         <span class="ptl-rank${medal}">${rank}</span>
-        <span class="ptl-nick">${esc(x.nickname)}${mine ? '<em class="ptl-me">나</em>' : ''}</span>
-        <span class="ptl-taps">${taps}<small>탭</small></span>
-        <span class="ptl-bar"><i style="width:${pct}%"></i></span>
+        <span class="ptl-nick"><i class="ptl-color" style="background:${esc(x.color || '#38bdf8')}"></i><span class="ptl-name">${esc(x.nickname)}</span>${mine ? '<em class="ptl-me">나</em>' : ''}</span>
+        <span class="ptl-val">${esc(val)}</span>
+        <span class="ptl-bar"><i style="width:${pct}%;background:${esc(x.color || '#38bdf8')}"></i></span>
       </div>`;
     }).join('');
     if (!ptLiveInit) {
@@ -579,57 +769,67 @@
     }
   }
 
-  function onTapPress(e) {
+  function onKayakTap(e) {
     e.preventDefault();
-    if (!state || !state.game || state.game.status !== 'running') return;
-    localTaps += 1;
-    const c = $('ptCount');
-    if (c) {
-      c.textContent = localTaps;
-      c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump');
+    const g = state && state.game;
+    if (!g || g.id !== 'tap_rush' || g.status !== 'running') return;
+    const meS = g.me || {};
+    const goal = Number((g.state || {}).goal) || 200;
+    if (ptFinished || meS.finished || localTaps >= goal) return;
+    localTaps = Math.min(goal, localTaps + 1);
+    const nowMs = performance.now();
+    if (ptKayak) {
+      ptKayak.taps.push(nowMs);
+      ptKayak.target += 0.5;
+      ptKayak.color = meS.color || ptKayak.color;
     }
-    updateTapGauge(state.game, localTaps);
+    renderKayakTop(g);
     const btn = $('tapBtn');
     if (btn) {
-      btn.classList.add('pressed', 'glow');
-      clearTimeout(btn._pt);
-      btn._pt = setTimeout(() => btn.classList.remove('pressed'), 55);
-      clearTimeout(btn._ptg);
-      btn._ptg = setTimeout(() => btn.classList.remove('glow'), 150);
+      btn.classList.add('pressed');
+      clearTimeout(btn._pk);
+      btn._pk = setTimeout(() => btn.classList.remove('pressed'), 55);
     }
-    if (navigator.vibrate) { try { navigator.vibrate(6); } catch (err) { /* ignore */ } }
-    spawnTapRipple(e);
-    spawnPlusOne(e);
-    socket.emit('player:input', { type: 'tap' });
+    if (navigator.vibrate) { try { navigator.vibrate(5); } catch (err) { /* ignore */ } }
+    spawnKayakFx(e);
+    socket.emit('player:input', { type: 'tap' }, (res) => {
+      if (!state || !state.game || state.game.id !== 'tap_rush' || !res) return;
+      if (res.ok) {
+        localTaps = Math.max(localTaps, Number(res.distance) || 0);
+        if (res.finished || res.error === 'finished') markKayakFinished(res.finishTime);
+        renderKayakTop(state.game);
+      } else if (res.error === 'too_fast') {
+        if (res.distance != null) localTaps = Math.min(localTaps, Number(res.distance));
+        renderKayakTop(state.game);
+      } else if (res.error === 'finished') {
+        markKayakFinished(res.finishTime);
+        renderKayakTop(state.game);
+      }
+    });
   }
 
-  function spawnTapRipple(e) {
+  function spawnKayakFx(e) {
     const stage = $('playStage');
     if (!stage) return;
     const rect = stage.getBoundingClientRect();
+    const x = (e.clientX || rect.left + rect.width / 2) - rect.left;
+    const y = (e.clientY || rect.top + rect.height * 0.55) - rect.top;
     const el = document.createElement('span');
-    el.className = 'tap-ripple';
-    el.style.left = ((e.clientX || rect.left + rect.width / 2) - rect.left) + 'px';
-    el.style.top = ((e.clientY || rect.top + rect.height / 2) - rect.top) + 'px';
+    el.className = 'tap-ripple pk-ripple';
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
     stage.appendChild(el);
     const kill = () => el.remove();
     el.addEventListener('animationend', kill, { once: true });
     setTimeout(kill, 480);
+    const pop = document.createElement('div');
+    pop.className = 'tap-plus pk-plus';
+    pop.textContent = '+1m';
+    pop.style.left = x + 'px';
+    pop.style.top = y + 'px';
+    stage.appendChild(pop);
+    setTimeout(() => pop.remove(), 480);
   }
-
-  function spawnPlusOne(e) {
-    const stage = $('playStage');
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    const el = document.createElement('div');
-    el.className = 'tap-plus';
-    el.textContent = '+1';
-    el.style.left = ((e.clientX || rect.left + rect.width / 2) - rect.left) + 'px';
-    el.style.top = ((e.clientY || rect.top + rect.height / 2) - rect.top) + 'px';
-    stage.appendChild(el);
-    setTimeout(() => el.remove(), 480);
-  }
-
   /* ---- OX Quiz ---- */
   function oxView(g) {
     const s = g.state || {};
@@ -2220,13 +2420,14 @@
 
     if (g.id === 'tap_rush') {
       if (g.status === 'running') {
-        localTaps = Math.max(localTaps, meS.taps || 0);
-        const c = $('ptCount');
-        if (c) c.textContent = localTaps;
-        setText('ptRank', meS.liveRank ?? '-');
-        setText('ptTotal', s.liveTotal ?? ((state && state.totalPlayers) || 0));
-        updateTapGauge(g, localTaps);
-        renderTapLive(g);
+        const meS2 = g.me || {};
+        const goal = Number(s.goal) || 200;
+        if (meS2.finished && !ptFinished) markKayakFinished(meS2.finishTime);
+        else if (!ptFinished) localTaps = Math.max(localTaps, Math.min(goal, Number(meS2.distance) || 0));
+        if (ptKayak && meS2.color) ptKayak.color = meS2.color;
+        if (ptKayak && meS2.rank != null) ptKayak.localRank = meS2.rank;
+        renderKayakTop(g);
+        renderKayakLive(g);
       }
       tickPlayTimers();
       return;
@@ -2338,14 +2539,6 @@
         const n = Math.max(1, Math.ceil((s.countdownEndsAt - now) / 1000));
         const el = $('ptCountdownNum');
         if (el && el.textContent !== String(n)) el.textContent = n;
-      } else if (g.status === 'running' && s.endsAt) {
-        const total = (s.duration || 15) * 1000;
-        const remain = Math.max(0, s.endsAt - now);
-        const t = $('ptTimer'); if (t) t.textContent = (remain / 1000).toFixed(1) + '초';
-        const f = $('ptTimerFill'); if (f) {
-          f.style.width = Math.max(0, Math.min(100, remain / total * 100)) + '%';
-          f.classList.toggle('warn', remain < 3000);
-        }
       }
     } else if (g.id === 'ox_quiz' && g.status === 'question' && s.endsAt) {
       const total = (s.questionTime || 15) * 1000;

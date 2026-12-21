@@ -9,7 +9,7 @@
 2. HTTP 라우트(/healthz, /play, /host, /api/config, /api/qr.svg)와
    X-Forwarded-* (trust proxy) · PUBLIC_URL · HOST_PIN 동작을 확인한다.
 3. Socket.IO 가상 참가자 3명 + MC(host) 로
-   입장 → 광클 배틀 → OX 퀴즈 → 초성 퀴즈 → 럭키 드로우 → 탄막 → 점수 초기화 → 재접속 세션 유지 를 검증한다.
+   입장 → 200m 카약 레이스 → OX 퀴즈 → 초성 퀴즈 → 럭키 드로우 → 탄막 → 점수 초기화 → 재접속 세션 유지 를 검증한다.
 4. 게임 플러그인 자동 등록(템플릿 복사 3단계)을 검증한다.
 """
 from __future__ import annotations
@@ -53,6 +53,25 @@ def wait_until(fn, timeout=10.0, interval=0.05):
             return v
         time.sleep(interval)
     return None
+
+
+def tap_strokes(player, n, interval=0.045, max_wait=40.0):
+    """카약 레이스: 서버 rate limit(초당 25회)을 지키며 n번 터치(1회=1m). 마지막 ack 반환."""
+    done = 0
+    last = {}
+    t0 = time.time()
+    while done < n and time.time() - t0 < max_wait:
+        r = player.input({"type": "tap"})
+        if r.get("ok"):
+            done += 1
+            last = r
+            time.sleep(interval)
+        elif r.get("error") == "too_fast":
+            time.sleep(0.05)
+        else:
+            last = r
+            break
+    return last
 
 
 def free_port():
@@ -351,77 +370,145 @@ def test_players_and_games(port):
     ok_clear = wait_until(lambda: len(host.clears) > clears_before, timeout=2)
     check(res.get("ok") is True and ok_clear, "MC 탄막 전체 지우기 이벤트", f"{res} clears={len(host.clears)}")
 
-    # ----------------------------------------------------------- 광클 배틀
-    section("5) ⚡ 광클 배틀 — 카운트다운 · 실시간 탭 · 점수/등수")
+    # ------------------------------------------------- 🚣 200m 카약 레이스
+    section("5) 🚣 200m 카약 레이스 — 터치 1회=1m · 200m 완주 · 우승 후 계속 경주 · 순위 고정")
     res = host.action("select_game", {"gameId": "tap_rush"})
-    check(res.get("ok") is True, "광클 배틀 선택", str(res))
+    check(res.get("ok") is True, "200m 카약 레이스 선택(tap_rush)", str(res))
     st = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "idle", timeout=3)
-    check(st is not None and st["game"]["options"]["duration"] == 15, "광클 배틀 기본 시간 15초", None if st is None else st["game"].get("options"))
-    check(st is not None and [c["value"] for c in st["game"]["optionDefs"][0]["choices"]] == [15, 30], "광클 배틀 시간 선택지 15/30초", None if st is None else st["game"].get("optionDefs"))
-    check(st is not None and st["game"]["controls"][0]["action"] == "start", "게임 준비 상태 + 시작 컨트롤", None if st is None else st["game"]["controls"])
+    gs = (st or {}).get("game", {})
+    check(gs.get("name") == "200m 카약 레이스" and gs.get("emoji") == "🚣", "게임명/아이콘: 🚣 200m 카약 레이스", (gs.get("name"), gs.get("emoji")))
+    check(gs.get("options") == {} and gs.get("optionDefs") == [], "선택 옵션 없음(15/30초 제거)", (gs.get("options"), gs.get("optionDefs")))
+    check(st is not None and gs["state"]["goal"] == 200 and gs["state"]["liveTotal"] == 3 and gs["state"]["winner"] is None, "준비 상태: goal 200m · 3명 · 우승자 없음", None if st is None else gs["state"])
+    check(st is not None and gs["controls"][0]["action"] == "start", "시작 컨트롤 제공", None if st is None else gs.get("controls"))
     res = host.action("set_option", {"key": "duration", "value": 30})
-    check(res.get("ok") is True, "옵션 변경 30초", str(res))
-    res = host.action("set_option", {"key": "duration", "value": 7})
-    check(res.get("ok") is False, "허용되지 않은 옵션 값 거부", str(res))
-    res = host.action("set_option", {"key": "duration", "value": 10})
-    check(res.get("ok") is False, "예전 10초 옵션 거부", str(res))
-    res = host.action("set_option", {"key": "duration", "value": 15})
-    check(res.get("ok") is True, "옵션 15초로 복귀", str(res))
+    check(res.get("ok") is False, "예전 시간 옵션(duration) 거부", str(res))
 
     since = len(host.states)
     res = host.action("start")
-    check(res.get("ok") is True, "광클 배틀 시작", str(res))
+    check(res.get("ok") is True and res.get("goal") == 200, "레이스 시작", str(res))
     st = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "countdown", timeout=3, since=since)
-    check(st is not None and st["game"]["state"]["countdownEndsAt"], "3초 카운트다운 진입", None if st is None else st["game"]["status"])
-
+    check(st is not None and st["game"]["state"].get("countdownEndsAt"), "3초 카운트다운 진입", None if st is None else st["game"]["status"])
     early = p1.input({"type": "tap"})
-    check(early.get("ok") is False and early.get("error") == "not_running", "카운트다운 중 탭은 무시", str(early))
-
+    check(early.get("ok") is False and early.get("error") == "not_running", "카운트다운 중 터치는 무시", str(early))
     st = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "running", timeout=5, since=since)
-    check(st is not None, "카운트다운 후 running 전환", None if st is None else st["game"]["status"])
+    check(st is not None, "카운트다운 후 running 전환 → 출발", None if st is None else st["game"]["status"])
 
-    for _ in range(16):
-        p1.input({"type": "tap"}, need_ack=False)
-    for _ in range(9):
-        p2.input({"type": "tap"}, need_ack=False)
-
-    st_live = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["state"].get("totalTaps") == 25, timeout=3, since=since)
-    check(st_live is not None, "실시간 탭 수 반영 (총 25탭)", None if st_live is None else st_live["game"]["state"].get("totalTaps"))
+    # 민수 12m, 지영 6m
+    a1 = tap_strokes(p1, 12)
+    tap_strokes(p2, 6)
+    st_live = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["state"].get("totalStrokes") == 18, timeout=3, since=since)
+    check(st_live is not None, "실시간 총 이동 18m 반영 (12 + 6)", None if st_live is None else st_live["game"]["state"].get("totalStrokes"))
+    colors = {}
     if st_live:
         live = st_live["game"]["state"]["live"]
-        check(live and live[0]["nickname"] == "민수" and live[0]["taps"] == 16 and live[1]["taps"] == 9, "실시간 연타 순위 반영", live[:2])
-        check(len(live) == 3 and [x["nickname"] for x in live] == ["민수", "지영", "철수"], "실시간 순위에 탭 0회 참가자 포함 전원 표시", live)
-        check([x["rank"] for x in live] == [1, 2, 3] and live[2]["taps"] == 0, "전원 순위(1위~꼴등)에 0탭 참가자 등수 포함", [(x["nickname"], x["taps"], x["rank"]) for x in live])
-        check(st_live["game"]["state"].get("liveTotal") == 3, "무대 liveTotal = 전체 참가자 수(3명)", st_live["game"]["state"].get("liveTotal"))
+        check([(x["nickname"], x["distance"], x["remaining"], x["rank"]) for x in live] == [("민수", 12, 188, 1), ("지영", 6, 194, 2), ("철수", 0, 200, 3)], "거리·남은 거리·순위 반영(1~3위)", [(x["nickname"], x["distance"], x["remaining"], x["rank"]) for x in live])
+        check(len(st_live["game"]["state"]["top10"]) == 3 and st_live["game"]["state"]["liveTotal"] == 3 and st_live["game"]["state"]["finishedCount"] == 0, "top10(3명) · liveTotal 3 · 완주 0명", (len(st_live["game"]["state"]["top10"]), st_live["game"]["state"]["liveTotal"]))
+        colors = {x["nickname"]: x["color"] for x in live}
+        check(len(set(colors.values())) == 3 and all(c.startswith("#") for c in colors.values()), "선수마다 고유 색상 배정", colors)
+    check(a1.get("ok") is True and a1.get("distance") == 12 and a1.get("lastStrokeSide") == "right" and a1.get("strokeRate", 0) >= 1, "터치 1회 = 1m · 좌우 교대 스트로크(lastStrokeSide) · 터치 속도", a1)
 
-    p1_live = p1.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and (s["game"]["state"].get("totalTaps") or 0) >= 25, timeout=3)
+    p1_live = p1.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["state"].get("totalStrokes") == 18 and s["game"]["me"].get("distance") == 12, timeout=3)
     if p1_live:
-        plive = p1_live["game"]["state"].get("live") or []
-        check(len(plive) == 3 and all("rank" in x for x in plive) and [x["nickname"] for x in plive] == ["민수", "지영", "철수"], "폰 공통 live에도 전원·등수 포함", plive)
-        check(p1_live["game"]["state"].get("liveTotal") == 3, "폰 공통 liveTotal = 전체 참가자 수(3명)", p1_live["game"]["state"].get("liveTotal"))
-        check(p1_live["game"]["me"].get("liveRank") == 1, "폰 내 실시간 등수(민수 1위)", p1_live["game"]["me"])
+        me1 = p1_live["game"]["me"]
+        pub = p1_live["game"]["state"]
+        check(me1.get("distance") == 12 and me1.get("remaining") == 188 and me1.get("rank") == 1 and me1.get("finished") is False and me1.get("finishTime") is None, "폰 내 상태: distance 12 · remaining 188 · rank 1 · 미완주", me1)
+        check(isinstance(me1.get("color"), str) and me1.get("color") == colors.get("민수"), "폰 내 색상 = 순위표 색상", (me1.get("color"), colors.get("민수")))
+        check(pub.get("goal") == 200 and pub.get("liveTotal") == 3 and len(pub.get("live") or []) == 3 and all(k in pub["live"][0] for k in ("nickname", "distance", "remaining", "rank", "finished", "finishTime", "color", "strokes")), "폰 공통 live: 전체 순위 3명 + 필드 완비", (pub.get("live") or [])[:1])
     else:
-        check(False, "폰 공통 live 상태 수신", "totalTaps 25 상태를 받지 못함")
-    p3_live = p3.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and (s["game"]["state"].get("totalTaps") or 0) >= 25 and s["game"].get("me", {}).get("taps") == 0, timeout=3)
-    check(p3_live is not None and p3_live["game"]["me"].get("liveRank") == 3, "0탭 참가자도 실시간 등수 숫자로 표시(철수 3위)", None if p3_live is None else p3_live["game"].get("me"))
+        check(False, "폰 공통 live 상태 수신", "18m 상태를 받지 못함")
 
-    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=26, since=since)
-    check(st_res is not None, "제한 시간 종료 → 결과 전환")
+    # 지영 16m → 민수 추월 (10m 더)
+    tap_strokes(p2, 10)
+    st_live = host.wait_state(lambda s: s.get("game") and s["game"]["state"].get("totalStrokes") == 28 and s["game"]["state"]["live"][0]["nickname"] == "지영", timeout=3, since=since)
+    check(st_live is not None and [(x["nickname"], x["distance"]) for x in st_live["game"]["state"]["live"][:2]] == [("지영", 16), ("민수", 12)], "추월 → 실시간 1~3위 즉시 교체(지영 1위 16m, 민수 2위 12m)", None if st_live is None else [(x["nickname"], x["distance"], x["rank"]) for x in st_live["game"]["state"]["live"]])
+    if st_live:
+        c2 = {x["nickname"]: x["color"] for x in st_live["game"]["state"]["live"]}
+        check(c2 == colors, "순위가 바뀌어도 선수 고유 색상 유지", (colors, c2))
+    # 민수 42m (30m 더) → 다시 1위
+    tap_strokes(p1, 30)
+    st_live = host.wait_state(lambda s: s.get("game") and s["game"]["state"].get("totalStrokes") == 58 and s["game"]["state"]["live"][0]["nickname"] == "민수", timeout=3, since=since)
+    check(st_live is not None and [(x["nickname"], x["distance"]) for x in st_live["game"]["state"]["live"][:2]] == [("민수", 42), ("지영", 16)], "재추월 → 민수 1위 42m", None if st_live is None else [(x["nickname"], x["distance"]) for x in st_live["game"]["state"]["live"][:2]])
+    # 지영 60m (44m 더) → 1위
+    tap_strokes(p2, 44)
+    st_live = host.wait_state(lambda s: s.get("game") and s["game"]["state"].get("totalStrokes") == 102, timeout=4, since=since)
+    check(st_live is not None and st_live["game"]["state"]["live"][0]["nickname"] == "지영" and st_live["game"]["state"]["live"][0]["distance"] == 60, "실시간 1위 교체: 지영 60m 1위 · 민수 42m 2위", None if st_live is None else [(x["nickname"], x["distance"], x["rank"]) for x in st_live["game"]["state"]["live"]])
+
+    # 민수 완주: 42m → 200m (158m 더) — 200번째 유효 터치로 완주
+    fin1 = tap_strokes(p1, 158)
+    check(fin1.get("ok") is True and fin1.get("finished") is True and fin1.get("distance") == 200 and fin1.get("remaining") == 0 and fin1.get("finishOrder") == 1, "200번째 유효 터치로 완주(민수 1호 완주·finishOrder 1)", fin1)
+    fin1_time = fin1.get("finishTime")
+    check(isinstance(fin1_time, (int, float)) and fin1_time > 0, "서버가 완주 기록(finishTime 초) 확정", fin1_time)
+    st_fin = host.wait_state(lambda s: s.get("game") and s["game"]["state"].get("winner") and s["game"]["state"]["winner"]["nickname"] == "민수", timeout=3, since=since)
+    if st_fin:
+        w = st_fin["game"]["state"]["winner"]
+        check(w.get("finishOrder") == 1 and w.get("finishTime") == fin1_time and w.get("color") == colors.get("민수"), "우승자 정보(닉네임·기록·색상·완주순서) 브로드캐스트", w)
+        check(st_fin["game"]["status"] == "running" and st_fin["game"]["state"]["finishedCount"] == 1, "우승 후에도 레이스는 계속 running", st_fin["game"]["status"])
+        rank_now = [(x["nickname"], x["rank"], x["distance"], x["finished"]) for x in st_fin["game"]["state"]["live"]]
+        check(rank_now == [("민수", 1, 200, True), ("지영", 2, 60, False), ("철수", 3, 0, False)], "완주자는 1위 고정 · 나머지는 거리순", rank_now)
+    else:
+        check(False, "우승자 상태 수신", "")
+
+    extra = p1.input({"type": "tap"})
+    check(extra.get("ok") is False and extra.get("error") == "finished" and extra.get("ignored") is True, "완주 후 추가 터치 무시(finished)", str(extra))
+
+    # 우승 후에도 나머지 선수 계속 경주 (지영 15m 더)
+    tap_strokes(p2, 15)
+    st_after = host.wait_state(lambda s: s.get("game") and s["game"]["state"]["live"][1]["distance"] == 75, timeout=3, since=since)
+    if st_after:
+        lv = st_after["game"]["state"]["live"]
+        check(lv[0]["nickname"] == "민수" and lv[0]["rank"] == 1 and lv[0]["finishTime"] == fin1_time and lv[0]["distance"] == 200, "완주 기록·1위 고정(추가 터치 무시)", lv[0])
+        check(st_after["game"]["status"] == "running" and lv[1]["nickname"] == "지영" and lv[1]["distance"] == 75 and lv[1]["rank"] == 2 and lv[1]["finished"] is False, "우승 후에도 지영 계속 경주(60→75m, 2위)", lv[1])
+    else:
+        check(False, "우승 후 계속 경주 상태 수신", "")
+    p2_live = p2.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["me"].get("distance") == 75, timeout=3)
+    if p2_live:
+        me2 = p2_live["game"]["me"]
+        check(me2.get("rank") == 2 and me2.get("remaining") == 125 and me2.get("finished") is False, "지영 폰: 2위 · 남은 125m · 미완주", me2)
+        check(p2_live["game"]["state"]["winner"]["nickname"] == "민수", "폰 공통 상태에도 winner 전달", p2_live["game"]["state"].get("winner"))
+
+    # 지영도 완주 (75 → 200, 125m 더) → 완주 순서 2위 고정
+    fin2 = tap_strokes(p2, 125)
+    check(fin2.get("ok") is True and fin2.get("finished") is True and fin2.get("finishOrder") == 2, "두 번째 완주자 지영 finishOrder 2", fin2)
+    fin2_time = fin2.get("finishTime")
+    extra2 = p2.input({"type": "tap"})
+    check(extra2.get("ok") is False and extra2.get("error") == "finished", "지영 완주 후 추가 터치 무시", str(extra2))
+    st_two = host.wait_state(lambda s: s.get("game") and s["game"]["state"]["finishedCount"] == 2, timeout=3, since=since)
+    if st_two:
+        lv = st_two["game"]["state"]["live"]
+        w = st_two["game"]["state"]["winner"]
+        check((lv[0]["nickname"], lv[0]["rank"], lv[0]["finishTime"]) == ("민수", 1, fin1_time) and (lv[1]["nickname"], lv[1]["rank"], lv[1]["finishTime"]) == ("지영", 2, fin2_time), "완주 순서·기록 고정: 1위 민수 / 2위 지영", [(x["nickname"], x["rank"], x["finishTime"]) for x in lv])
+        check(w["nickname"] == "민수" and w["finishOrder"] == 1, "winner는 첫 완주자 민수 고정", w)
+        check(st_two["game"]["status"] == "running" and lv[2]["nickname"] == "철수" and lv[2]["finished"] is False, "철수 미완주 → 레이스 계속 running", st_two["game"]["status"])
+    else:
+        check(False, "완주 2명 상태 수신", "")
+    # 철수 8m
+    tap_strokes(p3, 8)
+    st_three = host.wait_state(lambda s: s.get("game") and s["game"]["state"]["live"][2]["distance"] == 8, timeout=3, since=since)
+    check(st_three is not None and st_three["game"]["status"] == "running" and st_three["game"]["state"]["live"][2]["rank"] == 3, "철수 8m 3위 · 미완주 레이스 계속", None if st_three is None else st_three["game"]["state"]["live"][2])
+
+    # MC: 레이스 끝내기 → result · 점수 = 이동 거리 + 순위 보너스
+    since = len(host.states)
+    res = host.action("end")
+    check(res.get("ok") is True, "MC: 레이스 끝내기", str(res))
+    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=3, since=since)
+    check(st_res is not None, "레이스 종료 → 결과 전환", None if st_res is None else st_res["game"]["status"])
     if st_res:
         results = st_res["game"]["state"]["results"]
         by = {r["nickname"]: r for r in results}
-        check(by.get("민수", {}).get("points") == 16 + 100 and by["민수"]["rank"] == 1 and by["민수"]["bonus"] == 100, "1위 민수: 16탭 + 보너스 100 = 116점", by.get("민수"))
-        check(by.get("지영", {}).get("points") == 9 + 70 and by["지영"]["rank"] == 2 and by["지영"]["bonus"] == 70, "2위 지영: 9탭 + 보너스 70 = 79점", by.get("지영"))
-        check("철수" not in by, "탭 0회 참가자는 결과에서 제외", list(by))
-        check(len(st_res["game"]["state"].get("live") or []) == 3, "결과 상태에서도 전체 순위(0탭 포함) 유지", st_res["game"]["state"].get("live"))
+        check(len(results) == 3 and [r["nickname"] for r in results] == ["민수", "지영", "철수"], "results: 완주+미완주 전체 3명", [(r["nickname"], r["rank"]) for r in results])
+        check(by["민수"]["finished"] is True and by["민수"]["distance"] == 200 and by["민수"]["finishTime"] == fin1_time and by["민수"]["bonus"] == 100 and by["민수"]["points"] == 300, "1위 민수: 200m + 완주 보너스 100 = 300점", by.get("민수"))
+        check(by["지영"]["finished"] is True and by["지영"]["finishTime"] == fin2_time and by["지영"]["bonus"] == 70 and by["지영"]["points"] == 270, "2위 지영: 200m + 보너스 70 = 270점", by.get("지영"))
+        check(by["철수"]["finished"] is False and by["철수"]["distance"] == 8 and by["철수"]["finishTime"] is None and by["철수"]["bonus"] == 50 and by["철수"]["points"] == 58, "3위 철수: 8m + 보너스 50 = 58점(미완주)", by.get("철수"))
         lb = st_res["leaderboard"]
-        check(lb[0]["nickname"] == "민수" and lb[0]["score"] == 116 and lb[1]["nickname"] == "지영" and lb[1]["score"] == 79, "실시간 순위표에 즉시 반영", lb[:3])
+        check(lb[0]["nickname"] == "민수" and lb[0]["score"] == 300 and lb[1]["nickname"] == "지영" and lb[1]["score"] == 270 and lb[2]["nickname"] == "철수" and lb[2]["score"] == 58, "실시간 순위표에 즉시 반영(300·270·58)", lb[:3])
+        check(len(st_res["game"]["state"].get("live") or []) == 3, "결과 상태에서도 전체 순위 유지", len(st_res["game"]["state"].get("live") or []))
 
-    s1 = p1.wait_state(lambda s: s["you"]["score"] == 116 and s["game"] and s["game"]["status"] == "result", timeout=4, since=0)
-    check(s1 is not None and s1["game"]["me"]["result"]["taps"] == 16 and s1["you"]["rank"] == 1, "폰 화면: 내 점수 116 · 1위 · 내 탭 16", None if s1 is None else (s1["you"], s1["game"].get("me")))
-    s2 = p2.wait_state(lambda s: s["game"] and s["game"]["status"] == "result" and s["game"]["me"].get("result"), timeout=4, since=0)
-    check(s2 is not None and s2["you"]["score"] == 79 and s2["you"]["rank"] == 2, "폰 화면: 지영 79점 · 2위", None if s2 is None else s2["you"])
-
+    s1 = p1.wait_state(lambda s: s["you"]["score"] == 300 and s["game"] and s["game"]["status"] == "result", timeout=4, since=0)
+    check(s1 is not None and s1["game"]["me"]["result"]["rank"] == 1 and s1["game"]["me"]["result"]["points"] == 300 and s1["you"]["rank"] == 1, "폰 화면: 민수 300점 · 1위 · 완주 기록", None if s1 is None else (s1["you"], s1["game"].get("me")))
+    s2 = p2.wait_state(lambda s: s["you"]["score"] == 270 and s["game"] and s["game"]["status"] == "result", timeout=4, since=0)
+    check(s2 is not None and s2["game"]["me"]["result"]["points"] == 270 and s2["you"]["rank"] == 2, "폰 화면: 지영 270점 · 2위", None if s2 is None else s2["you"])
+    s3 = p3.wait_state(lambda s: s["you"]["score"] == 58 and s["game"] and s["game"]["status"] == "result", timeout=4, since=0)
+    check(s3 is not None and s3["game"]["me"]["result"]["finished"] is False and s3["game"]["me"]["result"]["points"] == 58, "폰 화면: 철수 58점 · 미완주 결과", None if s3 is None else (s3["you"], s3["game"].get("me")))
     # ------------------------------------------------------------- OX 퀴즈
     section("6) ⭕❌ OX 퀴즈 — 문제 출제 · 정답 처리 · 스피드 보너스 · 타이머 자동 공개")
     ox_data = json.load(open(os.path.join(ROOT, "games", "data", "ox_quiz.json"), encoding="utf-8"))
@@ -456,8 +543,8 @@ def test_players_and_games(port):
 
     ps1 = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "ox_quiz" and s["game"]["status"] == "reveal" and s["game"]["me"].get("correct") is True, timeout=3, since=0)
     ps2 = p2.wait_state(lambda s: s["game"] and s["game"]["id"] == "ox_quiz" and s["game"]["status"] == "reveal" and s["game"]["status"] == "reveal" and s["game"]["me"].get("correct") is False, timeout=3, since=0)
-    check(ps1 is not None and ps1["game"]["me"]["gained"] == g1.get("gained") and ps1["you"]["score"] == 116 + g1.get("gained", 0), "폰 화면: 민수 정답·획득 점수 반영", None if ps1 is None else ps1["game"]["me"])
-    check(ps2 is not None and ps2["game"]["me"]["gained"] == 0 and ps2["you"]["score"] == 79, "폰 화면: 지영 오답 0점", None if ps2 is None else ps2["you"])
+    check(ps1 is not None and ps1["game"]["me"]["gained"] == g1.get("gained") and ps1["you"]["score"] == 300 + g1.get("gained", 0), "폰 화면: 민수 정답·획득 점수 반영", None if ps1 is None else ps1["game"].get("me"))
+    check(ps2 is not None and ps2["game"]["me"]["gained"] == 0 and ps2["you"]["score"] == 270, "폰 화면: 지영 오답 0점", None if ps2 is None else ps2["you"])
 
     ox_total = {"민수": g1.get("gained", 0), "지영": 0, "철수": 0}
 
@@ -521,7 +608,7 @@ def test_players_and_games(port):
     check(res.get("ok") is True, "MC: OX 결과 보기", str(res))
     st = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "ox_quiz" and s["game"]["status"] == "result", timeout=3, since=since)
     check(st is not None, "OX 퀴즈 결과 화면 전환")
-    ox_expected = {"민수": 116 + ox_total["민수"], "지영": 79 + ox_total["지영"], "철수": ox_total["철수"]}
+    ox_expected = {"민수": 300 + ox_total["민수"], "지영": 270 + ox_total["지영"], "철수": 58 + ox_total["철수"]}
     lb = {p["nickname"]: p["score"] for p in (st["leaderboard"] if st else [])}
     check(lb == ox_expected, "OX 누적 점수 = 이전 점수 + 문제별 획득 합계", f"got={lb} expected={ox_expected}")
     # 이전 게임 결과가 끝난 뒤 점수 초기화 없이 누적되는지 확인 완료
@@ -637,18 +724,18 @@ def test_players_and_games(port):
     p1.input({"type": "tap"})  # 게임 없음 → 오류 확인
     host.action("select_game", {"gameId": "tap_rush"})
     host.action("reset_scores")
-    # 점수를 만들기 위해 빠르게 한 판: 지영만 3탭
+    # 점수를 만들기 위해 빠르게 한 판: 지영만 3m 달리고 MC가 레이스 끝내기
     since = len(host.states)
     since_p2 = len(p2.states)
-    host.action("set_option", {"key": "duration", "value": 15})
     host.action("start")
     host.wait_state(lambda s: s.get("game") and s["game"]["status"] == "running", timeout=5, since=since)
     for _ in range(3):
-        p2.input({"type": "tap"}, need_ack=False)
-    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=26, since=since)
+        p2.input({"type": "tap"})
+    res_end = host.action("end")
+    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=5, since=since)
     p2_res = p2.wait_state(lambda s: s["you"]["score"] > 0 and s["game"] and s["game"]["status"] == "result", timeout=4, since=since_p2)
     score_before = p2_res["you"]["score"] if (st_res and p2_res) else 0
-    check(score_before == 3 + 100, "재접속 테스트 준비: 지영 점수 획득", score_before)
+    check(score_before == 3 + 100, "재접속 테스트 준비: 지영 3m + 보너스 100 = 103점 획득", score_before)
 
     old_token = p2.token
     p2.close()
@@ -3252,6 +3339,154 @@ def test_bowling_team(port):
     host.close()
 
 
+def test_unit_kayak():
+    section("21) 🚣 200m 카약 레이스 단위 검증 (완주 순서·기록 고정·동률·전원 완주·10위권·고유 색)")
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from engine.room import Room
+    from games.tap_rush import TapRushGame
+
+    def new_room(names):
+        room = Room("unit-kayak", lambda *a, **k: None)
+        players = []
+        for i, n in enumerate(names):
+            p, err = room.add_player(n)
+            assert p is not None, err
+            room.attach_player(p, f"s{i}")
+            players.append(p)
+        return room, players
+
+    # --- 옵션 없음 · rate limit · 제한 시간 없음 ---
+    room, ps = new_room(["민수", "지영", "철수", "영희"])
+    g = TapRushGame(room)
+    room.game = g
+    check(g.id == "tap_rush" and g.name == "200m 카약 레이스" and g.emoji == "🚣" and g.default_options == {} and g.option_defs == [],
+          "카약: id tap_rush 유지 · 이름/아이콘 · 옵션 없음", (g.id, g.name, g.emoji, g.default_options))
+    r = g.start(0.0)
+    check(r.get("ok") is True and g.status == "countdown" and g.countdown_ends_at == 3.0, "카약: 3·2·1 카운트다운 시작", (r, g.status, g.countdown_ends_at))
+    check(g.handle_input(ps[0], {"type": "tap"}, 1.0).get("error") == "not_running", "카약: 카운트다운 중 터치 거부")
+    g.tick(3.0)
+    check(g.status == "running" and g.started_at == 3.0, "카약: 카운트다운 종료 → running(제한 시간 없음)")
+    check(g.tick(999.0) is False and g.status == "running", "카약: 시간 초과로 끝나지 않음(완주 또는 MC 종료까지)", g.status)
+    burst = [g.handle_input(ps[3], {"type": "tap"}, 3.5) for _ in range(30)]
+    ok_cnt = sum(1 for x in burst if x.get("ok"))
+    too_fast = sum(1 for x in burst if x.get("error") == "too_fast")
+    check(ok_cnt == 25 and too_fast == 5 and g.strokes[ps[3].token] == 25, "카약: 초당 25회 초과 터치는 too_fast(치팅 방지)", (ok_cnt, too_fast))
+    check(g.get_host_state(3.5)["liveTotal"] == 4 and len(g.get_host_state(3.5)["top10"]) == 4, "카약: 4명 liveTotal 4 · top10 4", g.get_host_state(3.5)["liveTotal"])
+
+    # --- 완주 순서·기록 고정 · 우승 후 계속 경주 · 동률 ---
+    room2, qs = new_room(["민수", "지영", "철수", "영희"])
+    g2 = TapRushGame(room2)
+    room2.game = g2
+    g2.start(0.0)
+    g2.tick(3.0)
+    t2 = 3.0
+
+    def tap2(p, dt=0.05):
+        nonlocal t2
+        t2 += dt
+        return g2.handle_input(p, {"type": "tap"}, t2)
+
+    a, b, c = tap2(qs[0]), tap2(qs[0]), tap2(qs[0])
+    check((a.get("lastStrokeSide"), b.get("lastStrokeSide"), c.get("lastStrokeSide")) == ("left", "right", "left"),
+          "카약: 좌우 교대 스트로크(lastStrokeSide left→right→left)", (a.get("lastStrokeSide"), b.get("lastStrokeSide"), c.get("lastStrokeSide")))
+    check(a.get("distance") == 1 and b.get("distance") == 2 and a.get("remaining") == 199 and c.get("color") == a.get("color") and a.get("strokeRate", 0) >= 1,
+          "카약: 터치 1회=1m · 남은 거리 · 색상 유지 · strokeRate", (a.get("distance"), a.get("remaining"), a.get("strokeRate")))
+
+    for _ in range(40):
+        tap2(qs[1])          # 지영 40m
+    fin = None
+    for _ in range(197):
+        fin = tap2(qs[0])    # 민수 200m 완주
+    fin_at = t2
+    check(fin.get("ok") is True and fin.get("finished") is True and fin.get("distance") == 200 and fin.get("remaining") == 0 and fin.get("finishOrder") == 1,
+          "카약: 200번째 유효 터치로 완주 · finishOrder 1", fin)
+    check(fin.get("finishMs") == round((fin_at - 3.0) * 1000) and fin.get("finishTime") == round(fin["finishMs"] / 1000.0, 2),
+          "카약: 서버가 완주 기록(ms·초)을 통과 시각으로 확정", (fin.get("finishMs"), round((fin_at - 3.0) * 1000, 1)))
+    check(g2.status == "running", "카약: 우승 후에도 레이스 계속 running")
+    w = g2.get_host_state(t2)["winner"]
+    check(w["nickname"] == "민수" and w["finishOrder"] == 1 and w["finishTime"] == fin["finishTime"] and w["color"] == fin.get("color"),
+          "카약: winner(닉네임·기록·순서·색상)", w)
+    ex = tap2(qs[0])
+    check(ex.get("ok") is False and ex.get("error") == "finished" and g2.finish_ms[qs[0].token] == fin["finishMs"] and g2.strokes[qs[0].token] == 200,
+          "카약: 완주 후 추가 터치 무시 · 기록 고정", ex)
+    for _ in range(20):
+        tap2(qs[1])          # 지영 60m
+    hs = g2.get_host_state(t2)
+    check([(x["nickname"], x["rank"], x["distance"], x["finished"]) for x in hs["live"]] == [("민수", 1, 200, True), ("지영", 2, 60, False), ("철수", 3, 0, False), ("영희", 4, 0, False)],
+          "카약: 완주자 1위 고정 · 우승 후에도 지영 계속 전진(40→60m)", [(x["nickname"], x["rank"], x["distance"], x["finished"]) for x in hs["live"]])
+    for _ in range(5):
+        tap2(qs[2])          # 철수 5m
+    for _ in range(5):
+        tap2(qs[3])          # 영희 5m (나중 도달)
+    hs = g2.get_host_state(t2)
+    order = [(x["nickname"], x["distance"], x["rank"]) for x in hs["live"]]
+    check(order[2] == ("철수", 5, 3) and order[3] == ("영희", 5, 4), "카약: 동거리(5m)는 먼저 도달한 선수(철수) → 입장 순", order)
+    tap2(qs[3])              # 영희 6m
+    hs = g2.get_host_state(t2)
+    check([(x["rank"], x["nickname"], x["distance"]) for x in hs["live"]][2] == (3, "영희", 6), "카약: 거리 내림차순 순위(영희 6m 3위·철수 5m 4위)", [(x["rank"], x["nickname"], x["distance"]) for x in hs["live"]])
+    cols1 = {x["nickname"]: x["color"] for x in hs["live"]}
+    check(len(set(cols1.values())) == 4 and all(v.startswith("#") for v in cols1.values()), "카약: 4명 모두 고유 색상", cols1)
+    c_first = {x["nickname"]: x["color"] for x in g2.get_host_state(3.2)["live"]}
+    check(c_first == cols1, "카약: 순위가 바뀌어도 고유 색상 유지", (c_first, cols1))
+
+    for _ in range(140):
+        tap2(qs[1])          # 지영 200m 완주
+    hs = g2.get_host_state(t2)
+    w = hs["winner"]
+    check(hs["finishedCount"] == 2 and hs["live"][1]["nickname"] == "지영" and hs["live"][1]["rank"] == 2 and hs["live"][1]["finished"] is True and hs["live"][1]["finishOrder"] == 2,
+          "카약: 두 번째 완주 지영 finishOrder 2 · 2위 고정", hs["live"][1])
+    check(w["nickname"] == "민수" and w["finishOrder"] == 1, "카약: winner는 첫 완주자 고정", w)
+    check(hs["live"][0]["finishTime"] == fin["finishTime"] and hs["live"][1]["finishTime"] > hs["live"][0]["finishTime"],
+          "카약: 완주 기록은 각자 통과 시각(민수 < 지영)", (hs["live"][0]["finishTime"], hs["live"][1]["finishTime"]))
+    ex2 = tap2(qs[1])
+    check(ex2.get("error") == "finished" and g2.finish_order == [qs[0].token, qs[1].token], "카약: 지영 추가 터치 무시 · 완주 순서 [민수, 지영] 고정", g2.finish_order)
+
+    for p in (qs[2], qs[3]):
+        for _ in range(200 - g2.strokes[p.token]):
+            tap2(p)
+    check(g2.status == "running", "카약: 마지막 선수가 200m에 닿기 직전까지는 running(틱이 전환)", g2.status)
+    g2.tick(t2 + 0.01)
+    hs = g2.get_host_state(t2 + 0.01)
+    check(g2.status == "result" and hs["status"] == "result", "카약: 전원 완주 → 자동으로 result 전환", g2.status)
+    res = {r["nickname"]: r for r in hs["results"]}
+    check([r["nickname"] for r in hs["results"]][:2] == ["민수", "지영"] and res["민수"]["points"] == 300 and res["지영"]["points"] == 270,
+          "카약: 결과 점수 = 200m + 순위 보너스(1위 300·2위 270)", {k: (v["rank"], v["finished"], v["bonus"], v["points"]) for k, v in res.items()})
+    check(len(hs["results"]) == 4 and all(r["finished"] for r in hs["results"]) and res["철수"]["rank"] == 3 and res["철수"]["bonus"] == 50,
+          "카약: results에 완주+미완주 전체 포함(전원 완주)", [(r["nickname"], r["rank"], r["bonus"]) for r in hs["results"]])
+    r2 = g2.start(t2 + 1)
+    check(r2.get("ok") is True and g2.status == "countdown" and g2.strokes == {} and g2.finish_order == [] and g2.results == [],
+          "카약: 한 번 더! → 기록·순위 초기화 후 새 레이스", (r2, g2.status))
+    check(g2.handle_input(qs[0], {"type": "tap"}, t2 + 2).get("error") == "not_running", "카약: 새 레이스 카운트다운 중 터치 거부")
+
+    # --- 12명: top10 / 전체 live / 고유 색 ---
+    room3, rs = new_room([f"선수{i + 1}" for i in range(12)])
+    g3 = TapRushGame(room3)
+    room3.game = g3
+    g3.start(0.0)
+    g3.tick(3.0)
+    t3 = 3.0
+    for i, p in enumerate(rs):
+        for _ in range(i + 1):
+            t3 += 0.05
+            g3.handle_input(p, {"type": "tap"}, t3)
+    hs3 = g3.get_host_state(t3)
+    check(hs3["liveTotal"] == 12 and len(hs3["top10"]) == 10 and len(hs3["live"]) == 12, "카약: 12명 → 전광판 top10 10명 · 전체 live 12명", (hs3["liveTotal"], len(hs3["top10"])))
+    check([x["nickname"] for x in hs3["top10"]] == [f"선수{i}" for i in range(12, 2, -1)], "카약: top10 = 실시간 1~10위(선수12→선수3)", [x["nickname"] for x in hs3["top10"]])
+    check(hs3["liveTotal"] == 12 and hs3["top10"][-1]["rank"] == 10 and hs3["top10"][-1]["remaining"] == 197, "카약: 10위(선수3 3m) 남은 거리 197m 표시용 필드", hs3["top10"][-1])
+    cols3 = [x["color"] for x in hs3["live"]]
+    check(len(set(cols3)) == 12, "카약: 12명 고유 색상", cols3[:4])
+    pub = g3.get_player_public(t3)
+    check(len(pub["live"]) == 12 and pub["liveTotal"] == 12 and pub["goal"] == 200 and pub["winner"] is None, "카약: 폰 공통 live 전체 12명 · goal 200", (len(pub["live"]), pub["goal"]))
+    me12 = g3.get_player_state(rs[11], t3)
+    check(me12["distance"] == 12 and me12["remaining"] == 188 and me12["rank"] == 1 and me12["finished"] is False and me12["color"] == pub["live"][0]["color"],
+          "카약: 선수12 개인 상태(12m·남은188m·1위·색상 일치)", me12)
+    g4 = TapRushGame(room3)
+    g4.start(0.0)
+    e4 = g4.end(1.0)
+    check(e4.get("ok") is True and g4.status == "result" and g4.results == [], "카약: 카운트다운 중 MC 취소 → result(기록 없음)", g4.status)
+
+
 def test_plugin_discovery():
     section("11) 게임 플러그인 자동 등록 (템플릿 복사 3단계)")
     tpl = open(os.path.join(ROOT, "games", "_template.py"), encoding="utf-8").read()
@@ -3291,6 +3526,7 @@ def main():
         test_unit_extra_games()
         test_unit_final_games()
         test_unit_bowling()
+        test_unit_kayak()
         test_plugin_discovery()
     finally:
         proc.terminate()

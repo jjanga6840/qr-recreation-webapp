@@ -1,7 +1,7 @@
 // The server determines outcomes. The stage interpolates poses and effects only.
 window.Arcade = (() => {
  const catalog={
-  tap_rush:['광클 배틀','버튼을 빠르게 눌러 로켓을 발사하세요','#60f2cf','#173365'],
+  tap_rush:['200m 카약 레이스','터치 1회 = 1m! 가장 먼저 200m 결승선을 통과하세요','#38bdf8','#0b3550'],
   ox_quiz:['OX 퀴즈','문장을 읽고 O 또는 X를 선택하세요','#5fe9cb','#103e54'],
   chosung_quiz:['초성 퀴즈','힌트를 보고 휴대폰에 정답을 입력하세요','#ffe679','#452980'],
   lucky_draw:['럭키 드로우','입장한 닉네임으로 추첨에 참여해요','#ffd46c','#7b2454'],
@@ -152,117 +152,237 @@ window.Arcade = (() => {
      while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(c.measureText(str.slice(0,mid)+'…').width<=limit)lo=mid;else hi=mid-1}
      return (lo?str.slice(0,lo):'')+'…'
    }
-   function tap(s,status,t,dt,now){
-     const dur=Number(s.duration)||15
-     const remain=s.endsAt?max(0,(s.endsAt-now)/1000):(status==='running'?dur:0)
-     const timeRatio=clamp(remain/dur)
-     // ---- 상단 시간 게이지 바 (헤더 아래) ----
-     const barX=40,barY=104,barW=1120,barH=16
-     rect(barX,barY,barW,barH,'#ffffff1c',barH/2)
-     if(timeRatio>0){
-       const warn=status==='running'&&remain<=3
-       const fillW=max(barH,barW*timeRatio)
-       const grad=c.createLinearGradient(barX,0,barX+barW,0)
-       if(warn){grad.addColorStop(0,'#fb923c');grad.addColorStop(1,'#ef4444')}
-       else{grad.addColorStop(0,'#60f2cf');grad.addColorStop(1,'#22d3ee')}
-       rect(barX,barY,fillW,barH,grad,barH/2)
-       dot(barX+fillW-barH/2,barY+barH/2,barH*.42,'#ffffffcc')
+   // ================================================= 🚣 200m 카약 레이스 (전광판)
+   const KAY_GOAL=200,KAY_X0=118,KAY_X1=1090,KAY_TOP=152,KAY_BOT=704
+   const KAY_MARKS=[0,50,100,150,180,200]
+   const KAY_LANES=(()=>{
+     const ws=[],sum={v:0}
+     for(let i=0;i<10;i++){const w=.86+.03*i;ws.push(w);sum.v+=w}
+     const unit=(KAY_BOT-KAY_TOP)/sum.v,arr=[];let y=KAY_TOP
+     for(let i=0;i<10;i++){const h=ws[i]*unit;arr.push({y:y+h/2,h,k:.78+.22*(i/9)});y+=h}
+     return arr
+   })()
+   const kayX=d=>KAY_X0+(clamp(d,0,KAY_GOAL)/KAY_GOAL)*(KAY_X1-KAY_X0)
+   const kayState={boats:new Map(),fx:null,winner:null,winnerAt:0,idleBoats:null}
+   window.__kayak=kayState
+   function kayReset(){
+     kayState.boats.clear();kayState.winner=null;kayState.winnerAt=0
+     kayState.fx=window.KayakArt?window.KayakArt.makeFx():null
+   }
+   function kayBackdrop(t){
+     const A=window.KayakArt
+     const bt=c.createLinearGradient(0,96,0,KAY_TOP)
+     bt.addColorStop(0,'#0d3040');bt.addColorStop(1,'#155a4a')
+     c.fillStyle=bt;c.fillRect(0,96,W,KAY_TOP-96)
+     const bb=c.createLinearGradient(0,KAY_BOT,0,H)
+     bb.addColorStop(0,'#155a4a');bb.addColorStop(1,'#0a2a34')
+     c.fillStyle=bb;c.fillRect(0,KAY_BOT,W,H-KAY_BOT)
+     for(let i=0;i<40;i++){
+       const gx=((i*197+37)%(W+40))-20,gy=99+(i*53)%47
+       c.fillStyle=i%3?'rgba(120,214,150,.22)':'rgba(190,245,210,.16)'
+       c.beginPath();c.ellipse(gx,gy,7+(i%3)*3,2.4,0,0,tau);c.fill()
      }
-     const arr=s.live||[]
-     if(!arr.length){bot(600,360,2,colors[0],t);text('첫 번째 터치를 기다려요',600,570,52);return}
-     const N=arr.length,best=max(1,arr[0]?.taps||0)
-     const twoCol=N>=11
-     const pageSize=twoCol?24:N
-     const pages=max(1,Math.ceil(N/pageSize))
-     if(tapPageN!==N||tapPage>=pages){tapPage=0;tapPageAt=t;tapPageN=N}
-     if(pages>1&&t-tapPageAt>=3.2){tapPage=(tapPage+1)%pages;tapPageAt=t}
-     const page=pages>1?tapPage:0,startIdx=page*pageSize
-     const visible=arr.slice(startIdx,startIdx+pageSize)
-     // ---- 페이지 안내 (1–24 / 62명) ----
-     text('실시간 순위',44,136,21,'#a9c4ea',300,'left')
-     const range=pages>1?`${startIdx+1}–${min(N,startIdx+pageSize)} / ${N}명`:`전체 ${N}명`
-     font(20);const rw=c.measureText(range).width+28
-     rect(1160-rw,121,rw,30,'#ffffff16',15)
-     text(range,1160-rw/2,136,20,'#f2fbff')
-     // ---- 탭 변화 추적 + 게이지 보간 (페이지 밖 참가자 포함) ----
-     for(const [k,f] of tapFlash){if(t-f.at>.45)tapFlash.delete(k)}
-     for(const p of arr){
-       const nick=String(p.nickname??''),taps=Number(p.taps)||0
-       if(!tapPrev.has(nick))tapPrev.set(nick,taps)
+     if(A)A.drawWater(c,0,KAY_TOP,W,KAY_BOT-KAY_TOP,t,{flow:30})
+     else rect(0,KAY_TOP,W,KAY_BOT-KAY_TOP,'#0d4c6e')
+     for(let i=0;i<10;i++){
+       const ln=KAY_LANES[i]
+       if(i%2===1)rect(0,ln.y-ln.h/2,W,ln.h,'rgba(255,255,255,.022)')
+       if(i<9){
+         const yb=ln.y+ln.h/2
+         c.save();c.setLineDash([14,16]);c.beginPath();c.moveTo(KAY_X0-30,yb);c.lineTo(KAY_X1+36,yb)
+         c.lineWidth=1.6;c.strokeStyle='rgba(210,240,255,.13)';c.stroke();c.restore()
+       }
+     }
+   }
+   function kayGuides(t){
+     // 180~200m 마지막 20m 스퍼트 구간
+     const x180=kayX(180),x200=kayX(200),sh=.5+.5*sin(t*3.4)
+     const lg=c.createLinearGradient(x180,0,x200,0)
+     lg.addColorStop(0,'rgba(255,209,102,.04)');lg.addColorStop(1,`rgba(255,209,102,${(.15+sh*.08).toFixed(3)})`)
+     c.fillStyle=lg;c.fillRect(x180,KAY_TOP,x200-x180,KAY_BOT-KAY_TOP)
+     for(const m of KAY_MARKS){
+       const x=kayX(m),last=m>=180
+       if(m!==0){
+         c.save();c.setLineDash([8,10]);c.beginPath();c.moveTo(x,KAY_TOP);c.lineTo(x,KAY_BOT)
+         c.lineWidth=m===200?2.4:(last?2:1.4)
+         c.strokeStyle=m===200?'rgba(255,255,255,.5)':last?'rgba(255,209,102,.34)':'rgba(220,245,255,.16)'
+         c.stroke();c.restore()
+       }
+       const label=m===0?'0m':m===200?'🏁 200m':m+'m'
+       font(14)
+       const lw=c.measureText(label).width+18
+       rect(x-lw/2,138,lw,18,m===200?'rgba(255,209,102,.26)':'rgba(6,22,36,.55)',9)
+       text(label,x,147,14,m===200?'#ffe066':(last?'#ffd166':'#bfe6f7'),lw-6)
+     }
+     for(const m of [50,100,150,200]){
+       const x=kayX(m)
+       for(let i=1;i<10;i++){
+         const yb=KAY_LANES[i].y-KAY_LANES[i].h/2
+         dot(x,yb,4.6,'rgba(4,20,32,.5)')
+         dot(x,yb-1.2,3.5,(i+m/50)%2?'#ff6b6b':'#f8fbff')
+       }
+     }
+     const cell=9,n=ceil((KAY_BOT-KAY_TOP)/cell)
+     for(let i=0;i<n;i++)for(let j=0;j<2;j++){
+       c.fillStyle=(i+j)%2?'#f8fbff':'#0b152e'
+       c.fillRect(x200-cell+j*cell,KAY_TOP+i*cell,cell,min(cell,KAY_BOT-(KAY_TOP+i*cell)))
+     }
+     for(const yy of [KAY_TOP-2,KAY_BOT+2]){
+       dot(x200,yy,9,'rgba(4,20,32,.55)');dot(x200,yy,7,'#ff5c6c');dot(x200,yy,3.4,'#fff')
+     }
+   }
+   function kayRankColumn(live){
+     for(let i=0;i<10;i++){
+       const ln=KAY_LANES[i],r=i+1,has=i<live.length
+       const medal=r===1?'#ffd166':r===2?'#d7e3ff':r===3?'#f0a35e':null
+       if(medal&&has){dot(46,ln.y,ln.h*.32,'rgba(4,18,31,.7)');dot(46,ln.y,ln.h*.28,medal)}
+       else dot(46,ln.y,ln.h*.26,`rgba(255,255,255,${has?.12:.045})`)
+       text(String(r),46,ln.y+1,min(24,ln.h*.44),medal&&has?ink:`rgba(225,242,255,${has?.88:.25})`)
+       if(has)line(70,ln.y,KAY_X0-24,ln.y,2,hexFade(medal||'#7fe7ff',medal?.55:.16))
+     }
+   }
+   function kayLabel(b){
+     const nick=String(b.name||''),done=b.finished
+     const val=done?`완주 ${Number(b.finishTime||0).toFixed(2)}s`:`${max(0,round(b.rem))}m`
+     font(15);const nw=c.measureText(nick).width
+     font(15);const vw=c.measureText(val).width
+     const w=nw+vw+42,h=22
+     // 보트 앞쪽(오른쪽)에 붙이되 화면 밖으로 나가면 뒤쪽으로 — 다른 레인의 보트를 가리지 않는다
+     let left=b.x+55*b.k+4
+     if(left+w>W-14)left=b.x-55*b.k-4-w
+     left=clamp(left,12,W-w-12)
+     const cy=b.y-1
+     rect(left,cy-h/2,w,h,done?'rgba(34,26,6,.88)':'rgba(5,16,30,.84)',h/2)
+     if(done){c.save();c.beginPath();c.roundRect(left,cy-h/2,w,h,h/2);c.lineWidth=1.5;c.strokeStyle=hexFade('#ffd166',.85);c.stroke();c.restore()}
+     dot(left+12,cy,4.5,b.color)
+     text(nick,left+20,cy+1,15,white,nw+2,'left')
+     text(val,left+w-10,cy+1,15,done?'#ffe066':'#d6f4ff',vw+2,'right')
+   }
+   function kayWinner(s,t){
+     const w=s.winner
+     if(!w)return
+     if(!kayState.winner||kayState.winner.nickname!==w.nickname){kayState.winner={...w};kayState.winnerAt=t}
+     const wa=max(0,t-kayState.winnerAt),pop=1+.2*exp(-wa*6),alpha=clamp(.3+wa*10)
+     const nm=String(w.nickname||''),val=`완주 ${Number(w.finishTime||0).toFixed(2)}초`
+     font(25);const nw=c.measureText('🏆 우승  '+nm).width
+     font(26);const vw=c.measureText(val).width
+     const bw=clamp(nw+vw+96,380,800),bh=38
+     c.save();c.globalAlpha=alpha;c.translate(600,118);c.scale(pop,pop)
+     const glow=c.createLinearGradient(-bw/2-30,0,bw/2+30,0)
+     glow.addColorStop(0,'rgba(255,209,102,0)');glow.addColorStop(.18,`rgba(255,209,102,${(.34+.12*sin(wa*6)).toFixed(3)})`)
+     glow.addColorStop(.82,`rgba(255,209,102,${(.34+.12*sin(wa*6)).toFixed(3)})`);glow.addColorStop(1,'rgba(255,209,102,0)')
+     rect(-bw/2-26,-bh/2-5,bw+52,bh+10,glow,(bh+10)/2)
+     rect(-bw/2,-bh/2,bw,bh,'rgba(8,20,34,.94)',bh/2)
+     c.save();c.beginPath();c.roundRect(-bw/2,-bh/2,bw,bh,bh/2);c.lineWidth=2.4;c.strokeStyle='rgba(255,209,102,.92)';c.stroke();c.restore()
+     text('🏆 우승  '+nm,-bw/2+26,1,25,'#ffe066',bw*.58,'left')
+     text(val,bw/2-24,1,26,white,vw+6,'right')
+     if(wa<1.8){
+       for(let k=0;k<12;k++){
+         const ang=k*tau/12+wa*3,dist=.35+.65*min(1,wa*1.2)
+         const sx=cos(ang)*(bw/2+18)*dist,sy=sin(ang)*(bh*.92)*dist
+         spark(sx,sy,4+6*abs(sin(wa*9+k)),k%2?'#ffe066':'#ffffff')
+       }
+     }
+     c.restore()
+   }
+   function kayIdle(t,dt){
+     const A=window.KayakArt
+     kayBackdrop(t)
+     if(!kayState.idleBoats)kayState.idleBoats=[
+       {x:320,y:KAY_LANES[6].y,k:KAY_LANES[6].k*1.16,color:'#38bdf8',c:.1,acc:0},
+       {x:600,y:KAY_LANES[7].y,k:KAY_LANES[7].k*1.16,color:'#ffd166',c:.45,acc:0},
+       {x:880,y:KAY_LANES[8].y,k:KAY_LANES[8].k*1.16,color:'#ff768d',c:.75,acc:0},
+     ]
+     const fx=kayState.fx,kdt=min(dt,.05)
+     if(A)A.stepFx(fx,kdt)
+     for(const b of kayState.idleBoats){
+       const prev=floor(b.c*2+1e-9)
+       b.c+=kdt*.62
+       const ns=floor(b.c*2+1e-9)
+       if(A&&ns!==prev){
+         const e=A.bladeEntry(ns%2===0?'left':'right')
+         A.spawnSplash(fx,b.x+e.x*b.k,b.y+e.y*b.k,b.k,{boost:false,color:b.color})
+       }
+       if(A){b.acc+=kdt*1.1;if(b.acc>=1){b.acc-=1;A.spawnWake(fx,b.x-36*b.k,b.y,b.k,4)}}
+     }
+     if(A)A.drawRipples(c,fx)
+     for(let i=kayState.idleBoats.length-1;i>=0;i--){
+       const b=kayState.idleBoats[i]
+       if(A)A.drawBoat(c,{x:b.x,y:b.y+sin(t*2+b.x)*2,k:b.k,color:b.color,c:b.c,active:true,wake:.5,t})
+     }
+     if(A)A.drawSplashes(c,fx)
+     rect(170,214,860,186,'rgba(5,18,32,.72)',30)
+     text('🚣 200m 카약 레이스',600,272,66,white,800)
+     text('터치 1회 = 1m! 가장 먼저 200m 결승선을 통과하세요',600,330,29,'#7fe7ff',800)
+     text('실시간 1~10위 · 남은 거리 표시 · 터치가 빠를수록 노 젓기·물보라가 커져요',600,372,22,'rgba(255,255,255,.72)',790)
+     const pulse=.6+.4*sin(t*4)
+     rect(220,640,760,44,`rgba(255,209,102,${(.13+pulse*.08).toFixed(3)})`,22)
+     text('📱 휴대폰을 준비하세요 — MC가 시작을 누르면 출발!',600,663,22,'#ffe6a8',736)
+   }
+   function kayak(s,status,t,dt,now){
+     const A=window.KayakArt
+     if(!kayState.fx)kayState.fx=A?A.makeFx():null
+     if(status==='idle'){kayIdle(t,dt);return}
+     const kdt=min(dt,.05),fx=kayState.fx
+     kayBackdrop(t);kayGuides(t)
+     const live=status==='countdown'?(s.live||[]).slice(0,10):((s.top10||(s.live||[]).slice(0,10))||[]).slice(0,10)
+     if(A)A.stepFx(fx,kdt)
+     const seen=new Set()
+     live.forEach((row,i)=>{
+       const lane=KAY_LANES[min(i,9)],tx=kayX(row.distance||0),ty=lane.y,k=lane.k
+       let b=kayState.boats.get(row.nickname)
+       if(!b){
+         b={x:tx,y:ty,c:0,rate:0,wake:0,acc:0,moving:false,k,color:row.color}
+         kayState.boats.set(row.nickname,b)
+       }
+       b.k=k;b.color=row.color||'#38bdf8';b.name=row.nickname;b.finished=!!row.finished
+       b.finishTime=row.finishTime;b.rem=row.remaining??max(0,KAY_GOAL-(row.distance||0))
+       b.distance=row.distance||0;b.strokeRate=row.strokeRate||0
+       b.boost=!row.finished&&b.distance>=180;b.rank=row.rank
+       // 가로(진행 거리)는 유지, 세로(순위 레인)만 부드럽게 보간해서 교체
+       b.x+=(tx-b.x)*(1-exp(-kdt*26))
+       b.y+=(ty-b.y)*(1-exp(-kdt*(status==='countdown'?30:10.5)))
+       seen.add(row.nickname)
+       const targetRate=status==='countdown'?0:(b.finished?0:clamp(b.strokeRate,0,25))
+       b.rate+=(targetRate-b.rate)*(1-exp(-kdt*7))
+       if(targetRate===0&&b.rate<.3)b.rate=0
+       b.wake+=((b.rate>.4&&!b.finished?clamp(b.rate/9,.25,1):0)-b.wake)*(1-exp(-kdt*5))
+       const prevStroke=floor(b.c*2+1e-9),wasMoving=b.moving
+       if(b.rate>.35)b.c+=kdt*min(b.rate,14)/2
        else{
-         const prev=tapPrev.get(nick)
-         if(taps>prev)tapFlash.set(nick,{at:t,gain:taps-prev})
-         if(taps!==prev)tapPrev.set(nick,taps)
+         // 멈추면 하던 스트로크를 마무리하고 노를 세운다 — 추가 이동 없음, 잔물결만 서서히 사라짐
+         const rest=round(b.c*2)/2,d=rest-b.c
+         if(abs(d)>.001)b.c+=d*min(1,kdt*9)
        }
-       const target=clamp(taps/best)
-       const old=tapBar.has(nick)?tapBar.get(nick):target
-       tapBar.set(nick,old+(target-old)*(1-Math.exp(-max(.001,dt)*14)))
-     }
-     // ---- 1위~꼴등 전체 순위 그리드 (적으면 1열, 많으면 2열+자동 페이지) ----
-     const cols=twoCol?2:1
-     const rows=Math.ceil(visible.length/cols)
-     const gap=twoCol?2:6
-     const areaTop=152,areaBot=702,areaH=areaBot-areaTop
-     const rowH=max(38,min(twoCol?44:56,Math.floor((areaH-gap*(rows-1))/rows)))
-     const blockH=rows*rowH+gap*(rows-1)
-     const startY=areaTop+max(0,(areaH-blockH)/2)
-     const rowW=cols===1?1120:(1120-18)/2
-     const nameSize=rowH>=52?27:24,tapsSize=rowH>=52?32:28
-     const barH2=rowH>=52?12:10,badgeW=rowH>=52?48:44,badgeH=rowH>=52?34:32
-     const textCy=rowH>=52?17:15
-     visible.forEach((p,i)=>{
-       const col=i%cols,row=Math.floor(i/cols)
-       const x=40+col*(rowW+18),y=startY+row*(rowH+gap)
-       const nick=String(p.nickname??'')+''
-       const taps=Number(p.taps)||0,rank=Number(p.rank)||(startIdx+i+1)
-       const dim=taps<=0
-       const f=tapFlash.get(nick),fe=f?clamp((t-f.at)/.45):1,active=f&&fe<1?f:null
-       let bg=rank===1?'#ffd1661c':rank===2?'#cbd5e117':rank===3?'#f0a35e17':'#ffffff0d'
-       rect(x,y,rowW,rowH,bg,12)
-       if(active){
-         rect(x,y,rowW,rowH,`rgba(96,242,207,${(.26*(1-fe)).toFixed(3)})`,12)
-         c.save();c.beginPath();c.roundRect(x+1.5,y+1.5,rowW-3,rowH-3,11)
-         c.lineWidth=3;c.strokeStyle=`rgba(255,224,102,${(.25+.75*(1-fe)).toFixed(3)})`;c.stroke();c.restore()
+       b.moving=b.rate>.35
+       const strokeNow=floor(b.c*2+1e-9)
+       if(A&&b.rate>.35&&(!wasMoving||strokeNow!==prevStroke)){
+         const e=A.bladeEntry(strokeNow%2===0?'left':'right')
+         A.spawnSplash(fx,b.x+e.x*b.k,b.y+e.y*b.k,b.k,{boost:b.boost,color:b.color})
        }
-       // 등수 배지 (1·2·3위 금/은/동)
-       const medal=rank===1?'#ffd166':rank===2?'#d7e3ff':rank===3?'#f0a35e':null
-       const bx=x+8,by=y+(rowH-badgeH)/2
-       rect(bx,by,badgeW,badgeH,medal||(dim?'#ffffff0d':'#ffffff1a'),10)
-       text(String(rank),bx+badgeW/2,y+rowH/2,24,medal?ink:(dim?'#ffffff66':'#e8f0ff'),badgeW-6)
-       // 닉네임 (픽셀 폭 제한 · 말줄임)
-       const contentX=bx+badgeW+10,tapsW=twoCol?80:98
-       const nameMax=rowW-(contentX-x)-tapsW-14
-       c.font='900 '+nameSize+'px "Malgun Gothic","Apple SD Gothic Neo",sans-serif'
-       c.fillStyle=dim?'#ffffff78':white;c.textAlign='left';c.textBaseline='middle'
-       c.fillText(fitText(nick,nameMax),contentX,y+textCy)
-       // 게이지 바 (내/1위 비율, 보간 애니메이션)
-       const barY2=y+rowH-barH2-3,barW2=rowW-(contentX-x)-10
-       const ratio=clamp(tapBar.get(nick)??clamp(taps/best))
-       rect(contentX,barY2,barW2,barH2,'#ffffff16',barH2/2)
-       if(ratio>0){
-         const fillW2=max(barH2,barW2*ratio)
-         const bc=rank===1?'#ffd166':rank===2?'#d7e3ff':rank===3?'#f0a35e':'#60f2cf'
-         rect(contentX,barY2,fillW2,barH2,bc,barH2/2)
-         if(fillW2>barH2)dot(contentX+fillW2-barH2/2,barY2+barH2/2,barH2*.28,'#ffffffcc')
-       }
-       // 탭 수 (터치 순간 톡 튀는 애니메이션)
-       const bump=active?1+.36*(1-fe)*(1-fe):1
-       c.font='900 '+round(tapsSize*bump)+'px "Malgun Gothic","Apple SD Gothic Neo",sans-serif'
-       c.fillStyle=dim?'#ffffff60':(rank<=3?medal:white);c.textAlign='right';c.textBaseline='middle'
-       c.fillText(taps.toLocaleString('ko-KR'),x+rowW-12,y+textCy-(active?3*(1-fe):0))
-       // 터치 피드백: ✦ 스파크 + +n 팝업
-       if(active){
-         const a=1-fe,seed=nick.length*97+taps*13
-         const midX=contentX+max(barW2*(ratio*.85),12)
-         for(let k=0;k<3;k++){
-           const ang=(k-1)*.55+((seed+k*37)%11)*.06,dist=16+a*34
-           spark(midX+sin(ang)*dist,barY2+barH2/2+cos(ang)*dist*.6,4+5*a,k===0?'#ffe066':(k===1?'#60f2cf':'#ffffff'))
-         }
-         c.save();c.shadowColor='#000000cc';c.shadowBlur=6
-         text('+'+f.gain,x+rowW-12-tapsW-6,y+textCy-10*(1-fe)*1.2,22,'#ffe066',74,'right')
-         c.restore()
+       if(A&&b.rate>.6&&!b.finished){
+         b.acc+=kdt*(.7+b.rate*.22)
+         while(b.acc>=1){b.acc-=1;A.spawnWake(fx,b.x-36*b.k,b.y,b.k,b.rate)}
        }
      })
+     for(const name of [...kayState.boats.keys()])if(!seen.has(name))kayState.boats.delete(name)
+     kayRankColumn(live)
+     if(A)A.drawRipples(c,fx)
+     for(let i=live.length-1;i>=0;i--){
+       const row=live[i],b=kayState.boats.get(row.nickname)
+       if(b&&A)A.drawBoat(c,{x:b.x,y:b.y,k:b.k,color:b.color,c:b.c,active:b.moving&&!b.finished,finished:b.finished,boost:b.boost,wake:b.wake,t})
+     }
+     if(A)A.drawSplashes(c,fx)
+     live.forEach(row=>{const b=kayState.boats.get(row.nickname);if(b)kayLabel(b)})
+     if(status==='countdown'){
+       const remain=s.countdownEndsAt?max(0,(s.countdownEndsAt-now)/1000):3,n2=max(1,ceil(remain))
+       rect(0,96,W,H-96,'rgba(4,14,28,.42)')
+       ring(600,396,148,remain%1||1,'#7fe7ff',14)
+       text(n2,600,388,172)
+       text('🚣 200m 카약 레이스! 터치 1회 = 1m — 200번째 터치로 완주!',600,600,33,'#bff1ff',1040)
+       text('준비됐나요? 곧 출발합니다!',600,648,26,'rgba(255,255,255,.75)')
+     }
+     if(status==='running')kayWinner(s,t)
    }
    function quiz(id,s,status,t,accent){
      const reveal=status==='reveal'
@@ -937,6 +1057,7 @@ window.Arcade = (() => {
        phase=key;age=0;lastBeat=0;lastEvent=0;cue='';prevLead='';smooth.clear()
        tapPrev.clear();tapFlash.clear();tapBar.clear();tapPage=0;tapPageAt=t;tapPageN=0
        if(id==='bowling'){bowSeenSeq=s.seq??-1;bowCue=''}
+       if(id==='tap_rush')kayReset()
        if(status==='popped')notes([155,88,522,660,784,1046],.087,'triangle',.18)
        else if(status==='signal')notes([986],.14)
        else if(['done','reveal'].includes(status))notes([523,659,784,1046])
@@ -955,8 +1076,13 @@ window.Arcade = (() => {
        tag=status==='idle'?`${s.totalFrames||3}프레임 · ${s.maxTotal||90}점 만점`:`FRAME ${s.frame||1} / ${s.totalFrames||3}  ·  ${s.mode==='team'?'팀전':'개인전'}`
        display=status==='done'?'🏆 결과':status==='idle'?'':(s.phase==='countdown'?'준비!':s.phase==='between'?'프레임 종료':max(0,((s.frameEndsAt||now)-now)/1000).toFixed(1)+'초')
      }
-     header(title,accent,display,id==='bowling'?tag:(id==='tap_rush'&&status==='running'?'총 '+(s.totalTaps||0)+'회':tag))
+     if(id==='tap_rush'){
+       tag=status==='idle'?'200m · 터치 1회 = 1m':`실시간 1~10위  ·  ${s.liveTotal||0}명`
+       display=status==='countdown'?'출발 준비!':status==='running'?`🏁 ${s.finishedCount||0}/${s.liveTotal||0} 완주`:''
+     }
+     header(title,accent,display,tag)
      if(id==='bowling'){bowl(s,status,t,now);return}
+     if(id==='tap_rush'){kayak(s,status,t,dt,now);return}
      if(status==='idle'){
        for(let i=0;i<3;i++)bot(600+(i-1)*193,272+(i===1?0:29),i===1?1.65:1, i===1?accent:colors[i+1],t+i,.12*sin(t*2+i))
        text(title,600,478,85);text(hint,600,586,37,accent,1070)
@@ -977,9 +1103,9 @@ window.Arcade = (() => {
        if(id==='kart_race'&&s.lastBoost?.seq&&s.lastBoost.seq!==lastEvent){notes([330,495,660],.07,'triangle');lastEvent=s.lastBoost.seq;lastBeat=t}
        if(id==='lucky_draw'&&status==='rolling'){notes([370],.04,'triangle');lastBeat=t}
        if(id==='balloon_pop'&&status==='running'&&s.totalPumps!==lastEvent){notes([260+s.pressure*4],.06,'triangle');lastEvent=s.totalPumps;lastBeat=t}
+       if(id==='tap_rush'&&status==='running'&&s.winner&&s.winner.finishMs!==kayWinSeen){kayWinSeen=s.winner.finishMs;notes([523,659,784,1046,1318],.09,'triangle',.16);burst(.5,.1,4200,.5,'highpass');lastBeat=t}
      }
-     switch(id){
-       case 'tap_rush':tap(s,status,t,dt,now);break
+     if(id!=='tap_rush')switch(id){
        case 'ox_quiz':case 'chosung_quiz':quiz(id,s,status,t,accent);break
        case 'lucky_draw':lottery(s,t,status==='done',now);break
        case 'balloon_pop':balloon(s,t,status==='popped');break

@@ -499,25 +499,14 @@
   function tapSkeleton() {
     return `<div class="stage-view game-view">
       <div class="g-top">
-        <div class="g-title"><span class="g-emoji">⚡</span>광클 배틀 <small>탭 1회 = 1점 + 순위 보너스</small></div>
-        <div class="g-badge">⏱ <b id="tapTime">0.0</b>초</div>
+        <div class="g-title"><span class="g-emoji">🚣</span>200m 카약 레이스 <small>터치 1회 = 1m · 실시간 1~10위</small></div>
+        <div class="g-badge">🏁 <b id="tapFinished">0</b> / <span id="tapTotal">0</span>명 완주</div>
       </div>
-      <div class="timer-bar"><div class="timer-fill" id="tapTimerBar" data-game="tap_rush"></div></div>
       <div class="tap-main">
-        <div class="tap-left">
-          <div class="tap-ring" id="tapRing"><div class="tap-ring-inner">
-            <div class="tap-time"><span id="tapTimeBig">0</span><small>초</small></div>
-          </div></div>
-          <div class="tap-total">총 탭 수 <b id="tapTotal">0</b></div>
-        </div>
-        <div class="tap-live">
-          <div class="tap-live-title">🔥 실시간 연타 순위</div>
+        <div class="tap-live" style="width:100%">
+          <div class="tap-live-title">🚣 실시간 1~10위</div>
           <div id="tapLive" class="tap-live-list"></div>
         </div>
-      </div>
-      <div id="countdownOverlay" class="countdown-overlay hidden">
-        <div class="countdown-num" id="countdownNum">3</div>
-        <div class="countdown-sub">곧 시작! 버튼을 준비하세요 ⚡</div>
       </div>
     </div>`;
   }
@@ -770,28 +759,21 @@
   }
 
   function updateTap(g, s) {
-    setText('tapTotal', s.totalTaps ?? 0);
+    const live = s.top10 || (s.live || []).slice(0, 10);
+    setText('tapTotal', s.liveTotal ?? live.length);
+    setText('tapFinished', s.finishedCount ?? 0);
     const list = $('tapLive');
     if (list) {
-      const live = s.live || [];
-      if (!live.length) {
-        list.innerHTML = '<div class="tap-empty">👆 아직 아무도 연타하지 않았어요!</div>';
-      } else {
-        const max = Math.max(1, live[0].taps);
-        list.innerHTML = live.slice(0, 10).map((x) => `
-          <div class="tap-row ${x.rank <= 3 ? 'r' + x.rank : ''}">
-            <span class="tr-rank">${x.rank}</span>
-            <span class="tr-body">
-              <div class="tr-name">${esc(x.nickname)}</div>
-              <div class="tr-bar"><div class="tr-fill" style="width:${Math.max(4, Math.round(x.taps / max * 100))}%"></div></div>
-            </span>
-            <span class="tr-count">${x.taps}</span>
-          </div>`).join('');
-      }
+      list.innerHTML = live.length ? live.map((x) => `
+        <div class="tap-row ${x.rank <= 3 ? 'r' + x.rank : ''}">
+          <span class="tr-rank">${x.rank}</span>
+          <span class="tr-body">
+            <div class="tr-name">${esc(x.nickname)}</div>
+            <div class="tr-bar"><div class="tr-fill" style="width:${Math.round((Number(x.distance) || 0) / (s.goal || 200) * 100)}%;background:${esc(x.color || '#38bdf8')}"></div></div>
+          </span>
+          <span class="tr-count">${x.finished ? '완주 ' + Number(x.finishTime || 0).toFixed(2) + 's' : Math.max(0, x.remaining ?? 0) + 'm'}</span>
+        </div>`).join('') : '<div class="tap-empty">🚣 아직 출발 전이에요!</div>';
     }
-    const ov = $('countdownOverlay');
-    if (ov) ov.classList.toggle('hidden', g.status !== 'countdown');
-    tickTimers();
   }
 
   function updateOx(g, s) {
@@ -1742,17 +1724,6 @@
       if (g.status === 'countdown' && s.countdownEndsAt) {
         const remain = Math.max(0, s.countdownEndsAt - now);
         setText('countdownNum', Math.max(1, Math.ceil(remain / 1000)));
-      }
-      if (g.status === 'running' && s.endsAt) {
-        const total = (s.duration || 15) * 1000;
-        const remain = Math.max(0, s.endsAt - now);
-        setText('tapTimeBig', Math.ceil(remain / 1000));
-        setText('tapTime', (remain / 1000).toFixed(1));
-        const pct = Math.max(0, Math.min(100, remain / total * 100));
-        const bar = $('tapTimerBar');
-        if (bar) { bar.style.width = pct + '%'; bar.classList.toggle('warn', remain < 3000); }
-        const ring = $('tapRing');
-        if (ring) { ring.style.setProperty('--p', pct.toFixed(1)); ring.classList.toggle('warn', remain < 3000); }
       }
     } else if (g.id === 'ox_quiz' && g.status === 'question' && s.endsAt) {
       const total = (s.questionTime || 15) * 1000;
