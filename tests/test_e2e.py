@@ -356,13 +356,17 @@ def test_players_and_games(port):
     res = host.action("select_game", {"gameId": "tap_rush"})
     check(res.get("ok") is True, "광클 배틀 선택", str(res))
     st = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "idle", timeout=3)
+    check(st is not None and st["game"]["options"]["duration"] == 15, "광클 배틀 기본 시간 15초", None if st is None else st["game"].get("options"))
+    check(st is not None and [c["value"] for c in st["game"]["optionDefs"][0]["choices"]] == [15, 30], "광클 배틀 시간 선택지 15/30초", None if st is None else st["game"].get("optionDefs"))
     check(st is not None and st["game"]["controls"][0]["action"] == "start", "게임 준비 상태 + 시작 컨트롤", None if st is None else st["game"]["controls"])
-    res = host.action("set_option", {"key": "duration", "value": 15})
-    check(res.get("ok") is True, "옵션 변경 15초", str(res))
+    res = host.action("set_option", {"key": "duration", "value": 30})
+    check(res.get("ok") is True, "옵션 변경 30초", str(res))
     res = host.action("set_option", {"key": "duration", "value": 7})
     check(res.get("ok") is False, "허용되지 않은 옵션 값 거부", str(res))
     res = host.action("set_option", {"key": "duration", "value": 10})
-    check(res.get("ok") is True, "옵션 10초로 복귀", str(res))
+    check(res.get("ok") is False, "예전 10초 옵션 거부", str(res))
+    res = host.action("set_option", {"key": "duration", "value": 15})
+    check(res.get("ok") is True, "옵션 15초로 복귀", str(res))
 
     since = len(host.states)
     res = host.action("start")
@@ -386,8 +390,22 @@ def test_players_and_games(port):
     if st_live:
         live = st_live["game"]["state"]["live"]
         check(live and live[0]["nickname"] == "민수" and live[0]["taps"] == 16 and live[1]["taps"] == 9, "실시간 연타 순위 반영", live[:2])
+        check(len(live) == 3 and [x["nickname"] for x in live] == ["민수", "지영", "철수"], "실시간 순위에 탭 0회 참가자 포함 전원 표시", live)
+        check([x["rank"] for x in live] == [1, 2, 3] and live[2]["taps"] == 0, "전원 순위(1위~꼴등)에 0탭 참가자 등수 포함", [(x["nickname"], x["taps"], x["rank"]) for x in live])
+        check(st_live["game"]["state"].get("liveTotal") == 3, "무대 liveTotal = 전체 참가자 수(3명)", st_live["game"]["state"].get("liveTotal"))
 
-    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=14, since=since)
+    p1_live = p1.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and (s["game"]["state"].get("totalTaps") or 0) >= 25, timeout=3)
+    if p1_live:
+        plive = p1_live["game"]["state"].get("live") or []
+        check(len(plive) == 3 and all("rank" in x for x in plive) and [x["nickname"] for x in plive] == ["민수", "지영", "철수"], "폰 공통 live에도 전원·등수 포함", plive)
+        check(p1_live["game"]["state"].get("liveTotal") == 3, "폰 공통 liveTotal = 전체 참가자 수(3명)", p1_live["game"]["state"].get("liveTotal"))
+        check(p1_live["game"]["me"].get("liveRank") == 1, "폰 내 실시간 등수(민수 1위)", p1_live["game"]["me"])
+    else:
+        check(False, "폰 공통 live 상태 수신", "totalTaps 25 상태를 받지 못함")
+    p3_live = p3.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and (s["game"]["state"].get("totalTaps") or 0) >= 25 and s["game"].get("me", {}).get("taps") == 0, timeout=3)
+    check(p3_live is not None and p3_live["game"]["me"].get("liveRank") == 3, "0탭 참가자도 실시간 등수 숫자로 표시(철수 3위)", None if p3_live is None else p3_live["game"].get("me"))
+
+    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=26, since=since)
     check(st_res is not None, "제한 시간 종료 → 결과 전환")
     if st_res:
         results = st_res["game"]["state"]["results"]
@@ -395,6 +413,7 @@ def test_players_and_games(port):
         check(by.get("민수", {}).get("points") == 16 + 100 and by["민수"]["rank"] == 1 and by["민수"]["bonus"] == 100, "1위 민수: 16탭 + 보너스 100 = 116점", by.get("민수"))
         check(by.get("지영", {}).get("points") == 9 + 70 and by["지영"]["rank"] == 2 and by["지영"]["bonus"] == 70, "2위 지영: 9탭 + 보너스 70 = 79점", by.get("지영"))
         check("철수" not in by, "탭 0회 참가자는 결과에서 제외", list(by))
+        check(len(st_res["game"]["state"].get("live") or []) == 3, "결과 상태에서도 전체 순위(0탭 포함) 유지", st_res["game"]["state"].get("live"))
         lb = st_res["leaderboard"]
         check(lb[0]["nickname"] == "민수" and lb[0]["score"] == 116 and lb[1]["nickname"] == "지영" and lb[1]["score"] == 79, "실시간 순위표에 즉시 반영", lb[:3])
 
@@ -621,12 +640,12 @@ def test_players_and_games(port):
     # 점수를 만들기 위해 빠르게 한 판: 지영만 3탭
     since = len(host.states)
     since_p2 = len(p2.states)
-    host.action("set_option", {"key": "duration", "value": 10})
+    host.action("set_option", {"key": "duration", "value": 15})
     host.action("start")
     host.wait_state(lambda s: s.get("game") and s["game"]["status"] == "running", timeout=5, since=since)
     for _ in range(3):
         p2.input({"type": "tap"}, need_ack=False)
-    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=14, since=since)
+    st_res = host.wait_state(lambda s: s.get("game") and s["game"]["id"] == "tap_rush" and s["game"]["status"] == "result", timeout=26, since=since)
     p2_res = p2.wait_state(lambda s: s["you"]["score"] > 0 and s["game"] and s["game"]["status"] == "result", timeout=4, since=since_p2)
     score_before = p2_res["you"]["score"] if (st_res and p2_res) else 0
     check(score_before == 3 + 100, "재접속 테스트 준비: 지영 점수 획득", score_before)

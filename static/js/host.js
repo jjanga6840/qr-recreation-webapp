@@ -1744,7 +1744,7 @@
         setText('countdownNum', Math.max(1, Math.ceil(remain / 1000)));
       }
       if (g.status === 'running' && s.endsAt) {
-        const total = (s.duration || 10) * 1000;
+        const total = (s.duration || 15) * 1000;
         const remain = Math.max(0, s.endsAt - now);
         setText('tapTimeBig', Math.ceil(remain / 1000));
         setText('tapTime', (remain / 1000).toFixed(1));

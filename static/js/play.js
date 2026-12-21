@@ -20,6 +20,8 @@
   let playKey = '';
   let lastScore = null;
   let localTaps = 0;
+  let ptLiveInit = false;
+  let ptLiveSig = '';
   let localPumps = 0;
   let joinBusy = false;
   let toastTimer = null;
@@ -387,7 +389,7 @@
   }
 
   function onKeyChange(prev, key) {
-    if (key.includes('|tap_rush|countdown')) localTaps = 0;
+    if (key.includes('|tap_rush|countdown')) { localTaps = 0; ptLiveInit = false; ptLiveSig = ''; }
     if (key.includes('|balloon_pop|countdown')) localPumps = 0;
     if (key.includes('|lucky_draw|done')) {
       const g = state.game;
@@ -462,13 +464,32 @@
       </div>`;
     }
     if (g.status === 'running') {
+      const myTaps = Number(meS.taps) || 0;
+      const live = s.live || [];
+      const leaderTaps = Number(live[0] && live[0].taps) || 0;
+      const gaugePct = leaderTaps > 0 ? Math.max(0, Math.min(100, Math.round(myTaps / leaderTaps * 100))) : 0;
+      const total = s.liveTotal ?? ((state && state.totalPlayers) || 0);
       return `<div class="p-stage-view p-tap">
         <div class="pt-head">
           <span class="pt-title">⚡ 광클 배틀</span>
-          <span class="pt-timer" id="ptTimer">${s.duration}초</span>
+          <span class="pt-timer" id="ptTimer">${s.duration || 15}초</span>
         </div>
         <div class="pt-timerbar"><div id="ptTimerFill"></div></div>
-        <div class="pt-count">내 탭 <b id="ptCount">0</b>회</div>
+        <div class="pt-stats">
+          <div class="pt-stat">
+            <span class="pt-stat-label">내 탭</span>
+            <div class="pt-stat-val"><b id="ptCount">${myTaps}</b><small>회</small></div>
+          </div>
+          <div class="pt-stat pt-stat-rank">
+            <span class="pt-stat-label">내 순위</span>
+            <div class="pt-stat-val"><b id="ptRank">${meS.liveRank ?? '-'}</b><small>위</small><span class="pt-rank-total">/ 전체 <b id="ptTotal">${total}</b>명</span></div>
+          </div>
+        </div>
+        <div class="pt-gauge">
+          <div class="pt-gauge-head"><span>내 게이지</span><b id="ptGaugePct">${gaugePct}%</b></div>
+          <div class="pt-gauge-track"><div id="ptGaugeFill" style="width:${gaugePct}%"></div></div>
+        </div>
+        <div class="pt-live-head"><span>전체 순위</span><small id="ptLiveMeta">전체 ${total}명</small></div>
         <div class="pt-live" id="ptLive"></div>
         <button class="tap-btn" id="tapBtn" type="button">
           <span class="tap-btn-emoji">👆</span>
@@ -504,8 +525,58 @@
   function bindTap(g) {
     if (g.status !== 'running') return;
     localTaps = (g.me && g.me.taps) || 0;
+    ptLiveInit = false;
+    ptLiveSig = '';
     const btn = $('tapBtn');
     if (btn) btn.addEventListener('pointerdown', onTapPress);
+  }
+
+  function updateTapGauge(g, myTaps) {
+    const s = (g && g.state) || {};
+    const mine = myTaps == null ? localTaps : myTaps;
+    const leaderTaps = Math.max(Number(s.live && s.live[0] && s.live[0].taps) || 0, mine);
+    const pct = leaderTaps > 0 ? Math.max(0, Math.min(100, Math.round(mine / leaderTaps * 100))) : 0;
+    setText('ptGaugePct', pct + '%');
+    const fill = $('ptGaugeFill');
+    if (fill) fill.style.width = pct + '%';
+  }
+
+  function renderTapLive(g) {
+    const liveEl = $('ptLive');
+    if (!liveEl) return;
+    const s = (g && g.state) || {};
+    const list = s.live || [];
+    const myNick = (state && state.you && state.you.nickname) || '';
+    const sig = myNick + '|' + list.map((x) => `${x.rank}:${x.nickname}:${x.taps}`).join('|');
+    if (sig === ptLiveSig) return;
+    const keep = liveEl.scrollTop;
+    ptLiveSig = sig;
+    const best = Math.max(1, Number(list[0] && list[0].taps) || 0);
+    if (!list.length) {
+      liveEl.innerHTML = '<div class="ptl-empty">참가자를 기다리는 중…</div>';
+      return;
+    }
+    liveEl.innerHTML = list.map((x) => {
+      const rank = Number(x.rank) || 0;
+      const taps = Number(x.taps) || 0;
+      const mine = x.nickname === myNick;
+      const zero = taps <= 0;
+      const pct = taps > 0 ? Math.max(3, Math.round(taps / best * 100)) : 0;
+      const medal = rank === 1 ? ' r1' : rank === 2 ? ' r2' : rank === 3 ? ' r3' : '';
+      return `<div class="ptl-row${mine ? ' me' : ''}${zero ? ' zero' : ''}">
+        <span class="ptl-rank${medal}">${rank}</span>
+        <span class="ptl-nick">${esc(x.nickname)}${mine ? '<em class="ptl-me">나</em>' : ''}</span>
+        <span class="ptl-taps">${taps}<small>탭</small></span>
+        <span class="ptl-bar"><i style="width:${pct}%"></i></span>
+      </div>`;
+    }).join('');
+    if (!ptLiveInit) {
+      ptLiveInit = true;
+      const row = liveEl.querySelector('.ptl-row.me');
+      if (row) liveEl.scrollTop = Math.max(0, row.offsetTop - (liveEl.clientHeight - row.offsetHeight) / 2);
+    } else {
+      liveEl.scrollTop = keep;
+    }
   }
 
   function onTapPress(e) {
@@ -513,16 +584,37 @@
     if (!state || !state.game || state.game.status !== 'running') return;
     localTaps += 1;
     const c = $('ptCount');
-    if (c) c.textContent = localTaps;
+    if (c) {
+      c.textContent = localTaps;
+      c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump');
+    }
+    updateTapGauge(state.game, localTaps);
     const btn = $('tapBtn');
     if (btn) {
-      btn.classList.add('pressed');
+      btn.classList.add('pressed', 'glow');
       clearTimeout(btn._pt);
       btn._pt = setTimeout(() => btn.classList.remove('pressed'), 55);
+      clearTimeout(btn._ptg);
+      btn._ptg = setTimeout(() => btn.classList.remove('glow'), 150);
     }
     if (navigator.vibrate) { try { navigator.vibrate(6); } catch (err) { /* ignore */ } }
+    spawnTapRipple(e);
     spawnPlusOne(e);
     socket.emit('player:input', { type: 'tap' });
+  }
+
+  function spawnTapRipple(e) {
+    const stage = $('playStage');
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const el = document.createElement('span');
+    el.className = 'tap-ripple';
+    el.style.left = ((e.clientX || rect.left + rect.width / 2) - rect.left) + 'px';
+    el.style.top = ((e.clientY || rect.top + rect.height / 2) - rect.top) + 'px';
+    stage.appendChild(el);
+    const kill = () => el.remove();
+    el.addEventListener('animationend', kill, { once: true });
+    setTimeout(kill, 480);
   }
 
   function spawnPlusOne(e) {
@@ -2131,13 +2223,10 @@
         localTaps = Math.max(localTaps, meS.taps || 0);
         const c = $('ptCount');
         if (c) c.textContent = localTaps;
-        const live = $('ptLive');
-        if (live) {
-          const list = s.live || [];
-          live.innerHTML = list.length
-            ? list.map((x, i) => `<span class="ptl-item">${i + 1}위 ${esc(x.nickname)} <b>${x.taps}</b></span>`).join('')
-            : '';
-        }
+        setText('ptRank', meS.liveRank ?? '-');
+        setText('ptTotal', s.liveTotal ?? ((state && state.totalPlayers) || 0));
+        updateTapGauge(g, localTaps);
+        renderTapLive(g);
       }
       tickPlayTimers();
       return;
@@ -2250,7 +2339,7 @@
         const el = $('ptCountdownNum');
         if (el && el.textContent !== String(n)) el.textContent = n;
       } else if (g.status === 'running' && s.endsAt) {
-        const total = (s.duration || 10) * 1000;
+        const total = (s.duration || 15) * 1000;
         const remain = Math.max(0, s.endsAt - now);
         const t = $('ptTimer'); if (t) t.textContent = (remain / 1000).toFixed(1) + '초';
         const f = $('ptTimerFill'); if (f) {

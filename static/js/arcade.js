@@ -66,7 +66,8 @@ window.Arcade = (() => {
  function mount(canvas){
    const c=canvas.getContext('2d'),W=1200,H=720
    let scale,dx,dy,last=0,age=0,phase='',cue='',prevLead='',lastEvent=0,lastBeat=0
-   const smooth=new Map()
+   const smooth=new Map(),tapPrev=new Map(),tapFlash=new Map(),tapBar=new Map()
+   let tapPage=0,tapPageAt=0,tapPageN=0
    function size(){
      const d=min(2,devicePixelRatio),w=canvas.width=round(canvas.clientWidth*d),h=canvas.height=round(canvas.clientHeight*d)
      scale=min(w/W,h/H);dx=(w-scale*W)/2;dy=(h-scale*H)/2
@@ -144,16 +145,123 @@ window.Arcade = (() => {
        poly([[-21,-31],[0,-67],[21,-31]],col)
      })
    }
-   function tap(s,t){
-     const arr=(s.live||[]).slice(0,6),best=max(1,arr[0]?.taps||0)
-     if(!arr.length){bot(600,330,2,colors[0],t);text('첫 번째 터치를 기다려요',600,550,52);return}
-     arr.forEach((p,i)=>{
-       const x=600+(i-(arr.length-1)/2)*min(190,1080/arr.length),col=colors[i]
-       const h=90+p.taps/best*238,y=520-h
-       rect(x-62,y+20,124,h,'#ffffff10',30);rect(x-6,y+55,12,h-40,col+'66',5)
-       for(let j=0;j<6;j++)dot(x+sin(j*4)*28,y+53+(j*41+t*153)%max(1,h-52),3,col)
-       rocket(x,y+sin(t*6+i)*5,1,col,t)
-       text(p.taps,x,582,46,col);text(p.nickname,x,641,32,white,170)
+   function fitText(str,limit){
+     str=String(str??'')
+     if(c.measureText(str).width<=limit)return str
+     let lo=0,hi=str.length
+     while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(c.measureText(str.slice(0,mid)+'…').width<=limit)lo=mid;else hi=mid-1}
+     return (lo?str.slice(0,lo):'')+'…'
+   }
+   function tap(s,status,t,dt,now){
+     const dur=Number(s.duration)||15
+     const remain=s.endsAt?max(0,(s.endsAt-now)/1000):(status==='running'?dur:0)
+     const timeRatio=clamp(remain/dur)
+     // ---- 상단 시간 게이지 바 (헤더 아래) ----
+     const barX=40,barY=104,barW=1120,barH=16
+     rect(barX,barY,barW,barH,'#ffffff1c',barH/2)
+     if(timeRatio>0){
+       const warn=status==='running'&&remain<=3
+       const fillW=max(barH,barW*timeRatio)
+       const grad=c.createLinearGradient(barX,0,barX+barW,0)
+       if(warn){grad.addColorStop(0,'#fb923c');grad.addColorStop(1,'#ef4444')}
+       else{grad.addColorStop(0,'#60f2cf');grad.addColorStop(1,'#22d3ee')}
+       rect(barX,barY,fillW,barH,grad,barH/2)
+       dot(barX+fillW-barH/2,barY+barH/2,barH*.42,'#ffffffcc')
+     }
+     const arr=s.live||[]
+     if(!arr.length){bot(600,360,2,colors[0],t);text('첫 번째 터치를 기다려요',600,570,52);return}
+     const N=arr.length,best=max(1,arr[0]?.taps||0)
+     const twoCol=N>=11
+     const pageSize=twoCol?24:N
+     const pages=max(1,Math.ceil(N/pageSize))
+     if(tapPageN!==N||tapPage>=pages){tapPage=0;tapPageAt=t;tapPageN=N}
+     if(pages>1&&t-tapPageAt>=3.2){tapPage=(tapPage+1)%pages;tapPageAt=t}
+     const page=pages>1?tapPage:0,startIdx=page*pageSize
+     const visible=arr.slice(startIdx,startIdx+pageSize)
+     // ---- 페이지 안내 (1–24 / 62명) ----
+     text('실시간 순위',44,136,21,'#a9c4ea',300,'left')
+     const range=pages>1?`${startIdx+1}–${min(N,startIdx+pageSize)} / ${N}명`:`전체 ${N}명`
+     font(20);const rw=c.measureText(range).width+28
+     rect(1160-rw,121,rw,30,'#ffffff16',15)
+     text(range,1160-rw/2,136,20,'#f2fbff')
+     // ---- 탭 변화 추적 + 게이지 보간 (페이지 밖 참가자 포함) ----
+     for(const [k,f] of tapFlash){if(t-f.at>.45)tapFlash.delete(k)}
+     for(const p of arr){
+       const nick=String(p.nickname??''),taps=Number(p.taps)||0
+       if(!tapPrev.has(nick))tapPrev.set(nick,taps)
+       else{
+         const prev=tapPrev.get(nick)
+         if(taps>prev)tapFlash.set(nick,{at:t,gain:taps-prev})
+         if(taps!==prev)tapPrev.set(nick,taps)
+       }
+       const target=clamp(taps/best)
+       const old=tapBar.has(nick)?tapBar.get(nick):target
+       tapBar.set(nick,old+(target-old)*(1-Math.exp(-max(.001,dt)*14)))
+     }
+     // ---- 1위~꼴등 전체 순위 그리드 (적으면 1열, 많으면 2열+자동 페이지) ----
+     const cols=twoCol?2:1
+     const rows=Math.ceil(visible.length/cols)
+     const gap=twoCol?2:6
+     const areaTop=152,areaBot=702,areaH=areaBot-areaTop
+     const rowH=max(38,min(twoCol?44:56,Math.floor((areaH-gap*(rows-1))/rows)))
+     const blockH=rows*rowH+gap*(rows-1)
+     const startY=areaTop+max(0,(areaH-blockH)/2)
+     const rowW=cols===1?1120:(1120-18)/2
+     const nameSize=rowH>=52?27:24,tapsSize=rowH>=52?32:28
+     const barH2=rowH>=52?12:10,badgeW=rowH>=52?48:44,badgeH=rowH>=52?34:32
+     const textCy=rowH>=52?17:15
+     visible.forEach((p,i)=>{
+       const col=i%cols,row=Math.floor(i/cols)
+       const x=40+col*(rowW+18),y=startY+row*(rowH+gap)
+       const nick=String(p.nickname??'')+''
+       const taps=Number(p.taps)||0,rank=Number(p.rank)||(startIdx+i+1)
+       const dim=taps<=0
+       const f=tapFlash.get(nick),fe=f?clamp((t-f.at)/.45):1,active=f&&fe<1?f:null
+       let bg=rank===1?'#ffd1661c':rank===2?'#cbd5e117':rank===3?'#f0a35e17':'#ffffff0d'
+       rect(x,y,rowW,rowH,bg,12)
+       if(active){
+         rect(x,y,rowW,rowH,`rgba(96,242,207,${(.26*(1-fe)).toFixed(3)})`,12)
+         c.save();c.beginPath();c.roundRect(x+1.5,y+1.5,rowW-3,rowH-3,11)
+         c.lineWidth=3;c.strokeStyle=`rgba(255,224,102,${(.25+.75*(1-fe)).toFixed(3)})`;c.stroke();c.restore()
+       }
+       // 등수 배지 (1·2·3위 금/은/동)
+       const medal=rank===1?'#ffd166':rank===2?'#d7e3ff':rank===3?'#f0a35e':null
+       const bx=x+8,by=y+(rowH-badgeH)/2
+       rect(bx,by,badgeW,badgeH,medal||(dim?'#ffffff0d':'#ffffff1a'),10)
+       text(String(rank),bx+badgeW/2,y+rowH/2,24,medal?ink:(dim?'#ffffff66':'#e8f0ff'),badgeW-6)
+       // 닉네임 (픽셀 폭 제한 · 말줄임)
+       const contentX=bx+badgeW+10,tapsW=twoCol?80:98
+       const nameMax=rowW-(contentX-x)-tapsW-14
+       c.font='900 '+nameSize+'px "Malgun Gothic","Apple SD Gothic Neo",sans-serif'
+       c.fillStyle=dim?'#ffffff78':white;c.textAlign='left';c.textBaseline='middle'
+       c.fillText(fitText(nick,nameMax),contentX,y+textCy)
+       // 게이지 바 (내/1위 비율, 보간 애니메이션)
+       const barY2=y+rowH-barH2-3,barW2=rowW-(contentX-x)-10
+       const ratio=clamp(tapBar.get(nick)??clamp(taps/best))
+       rect(contentX,barY2,barW2,barH2,'#ffffff16',barH2/2)
+       if(ratio>0){
+         const fillW2=max(barH2,barW2*ratio)
+         const bc=rank===1?'#ffd166':rank===2?'#d7e3ff':rank===3?'#f0a35e':'#60f2cf'
+         rect(contentX,barY2,fillW2,barH2,bc,barH2/2)
+         if(fillW2>barH2)dot(contentX+fillW2-barH2/2,barY2+barH2/2,barH2*.28,'#ffffffcc')
+       }
+       // 탭 수 (터치 순간 톡 튀는 애니메이션)
+       const bump=active?1+.36*(1-fe)*(1-fe):1
+       c.font='900 '+round(tapsSize*bump)+'px "Malgun Gothic","Apple SD Gothic Neo",sans-serif'
+       c.fillStyle=dim?'#ffffff60':(rank<=3?medal:white);c.textAlign='right';c.textBaseline='middle'
+       c.fillText(taps.toLocaleString('ko-KR'),x+rowW-12,y+textCy-(active?3*(1-fe):0))
+       // 터치 피드백: ✦ 스파크 + +n 팝업
+       if(active){
+         const a=1-fe,seed=nick.length*97+taps*13
+         const midX=contentX+max(barW2*(ratio*.85),12)
+         for(let k=0;k<3;k++){
+           const ang=(k-1)*.55+((seed+k*37)%11)*.06,dist=16+a*34
+           spark(midX+sin(ang)*dist,barY2+barH2/2+cos(ang)*dist*.6,4+5*a,k===0?'#ffe066':(k===1?'#60f2cf':'#ffffff'))
+         }
+         c.save();c.shadowColor='#000000cc';c.shadowBlur=6
+         text('+'+f.gain,x+rowW-12-tapsW-6,y+textCy-10*(1-fe)*1.2,22,'#ffe066',74,'right')
+         c.restore()
+       }
      })
    }
    function quiz(id,s,status,t,accent){
@@ -827,6 +935,7 @@ window.Arcade = (() => {
      const key=id+status+s.round
      if(key!==phase){
        phase=key;age=0;lastBeat=0;lastEvent=0;cue='';prevLead='';smooth.clear()
+       tapPrev.clear();tapFlash.clear();tapBar.clear();tapPage=0;tapPageAt=t;tapPageN=0
        if(id==='bowling'){bowSeenSeq=s.seq??-1;bowCue=''}
        if(status==='popped')notes([155,88,522,660,784,1046],.087,'triangle',.18)
        else if(status==='signal')notes([986],.14)
@@ -870,7 +979,7 @@ window.Arcade = (() => {
        if(id==='balloon_pop'&&status==='running'&&s.totalPumps!==lastEvent){notes([260+s.pressure*4],.06,'triangle');lastEvent=s.totalPumps;lastBeat=t}
      }
      switch(id){
-       case 'tap_rush':tap(s,t);break
+       case 'tap_rush':tap(s,status,t,dt,now);break
        case 'ox_quiz':case 'chosung_quiz':quiz(id,s,status,t,accent);break
        case 'lucky_draw':lottery(s,t,status==='done',now);break
        case 'balloon_pop':balloon(s,t,status==='popped');break

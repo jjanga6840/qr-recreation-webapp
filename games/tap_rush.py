@@ -1,6 +1,6 @@
 """⚡ 광클 배틀 (Tap Rush) — 제한 시간 동안 버튼을 가장 많이 연타!
 
-- 3·2·1 카운트다운 뒤 10초/15초 동안 연타
+- 3·2·1 카운트다운 뒤 15초/30초 동안 연타
 - 탭 1회 = 1점, 순위 보너스: 1위 +100, 2위 +70, 3위 +50, 4위 +30, 5위 +20
 """
 from __future__ import annotations
@@ -14,15 +14,15 @@ class TapRushGame(GameBase):
     id = "tap_rush"
     name = "광클 배틀"
     emoji = "⚡"
-    description = "10~15초 동안 버튼을 가장 많이 연타! 탭 1회 = 1점 + 순위 보너스"
+    description = "15~30초 동안 버튼을 가장 많이 연타! 탭 1회 = 1점 + 순위 보너스"
     order = 1
     color = "#ffd166"
 
-    default_options = {"duration": 10}
+    default_options = {"duration": 15}
     option_defs = [
         {"key": "duration", "label": "게임 시간", "choices": [
-            {"value": 10, "label": "10초"},
             {"value": 15, "label": "15초"},
+            {"value": 30, "label": "30초"},
         ]},
     ]
 
@@ -64,7 +64,7 @@ class TapRushGame(GameBase):
         if self.status == "countdown" and self.countdown_ends_at and now >= self.countdown_ends_at:
             self.status = "running"
             self.started_at = now
-            self.ends_at = now + float(self.options.get("duration", 10))
+            self.ends_at = now + float(self.options.get("duration", 15))
             changed = True
         if self.status == "running" and self.ends_at and now >= self.ends_at:
             self._finish(now)
@@ -111,7 +111,8 @@ class TapRushGame(GameBase):
 
     # ------------------------------------------------------------ internal
     def _live_ranked(self):
-        items = [(t, c) for t, c in self.taps.items() if c > 0 and t in self.room.participants]
+        # 무대·폰의 실시간 순위에는 탭 0회 참가자까지 전원 포함한다.
+        items = [(t, self.taps.get(t, 0)) for t in self.room.participants]
         items.sort(key=lambda kv: (-kv[1], self.room.participants[kv[0]].order))
         out = []
         last_count = None
@@ -129,7 +130,8 @@ class TapRushGame(GameBase):
 
     def _finish(self, now):
         self.status = "result"
-        ranked = self._live_ranked()
+        # 점수·보너스·결과는 탭 1회 이상인 참가자만 기존과 동일하게 계산한다.
+        ranked = [x for x in self._live_ranked() if x["taps"] > 0]
         self.results = []
         self.result_by_token = {}
         for item in ranked:
@@ -155,10 +157,10 @@ class TapRushGame(GameBase):
     # -------------------------------------------------------------- states
     def get_host_state(self, now):
         ranked = self._live_ranked()
-        live = [{"nickname": x["nickname"], "taps": x["taps"], "rank": x["rank"]} for x in ranked[:20]]
+        live = [{"nickname": x["nickname"], "taps": x["taps"], "rank": x["rank"]} for x in ranked]
         return {
             "status": self.status,
-            "duration": self.options.get("duration", 10),
+            "duration": self.options.get("duration", 15),
             "countdown": self.COUNTDOWN,
             "countdownEndsAt": ms(self.countdown_ends_at),
             "startedAt": ms(self.started_at),
@@ -166,31 +168,34 @@ class TapRushGame(GameBase):
             "totalTaps": sum(self.taps.values()),
             "live": live,
             "liveTotal": len(ranked),
+            "tappingCount": sum(1 for x in ranked if x["taps"] > 0),
             "bonusTable": self.BONUS,
-            "results": [{k: r[k] for k in ("nickname", "taps", "rank", "bonus", "points")} for r in self.results[:20]],
+            "results": [{k: r[k] for k in ("nickname", "taps", "rank", "bonus", "points")} for r in self.results],
         }
 
     def get_player_public(self, now):
         ranked = self._live_ranked()
         return {
             "status": self.status,
-            "duration": self.options.get("duration", 10),
+            "duration": self.options.get("duration", 15),
             "countdown": self.COUNTDOWN,
             "countdownEndsAt": ms(self.countdown_ends_at),
             "startedAt": ms(self.started_at),
             "endsAt": ms(self.ends_at),
             "totalTaps": sum(self.taps.values()),
-            "live": [{"nickname": x["nickname"], "taps": x["taps"]} for x in ranked[:5]],
+            "live": [{"nickname": x["nickname"], "taps": x["taps"], "rank": x["rank"]} for x in ranked],
             "liveTotal": len(ranked),
             "bonusTable": self.BONUS,
         }
 
     def get_player_state(self, player, now):
+        # competition rank: 나보다 탭이 많은 참가자 수 + 1 (0탭 참가자도 숫자 등수)
         live_rank = None
-        for x in self._live_ranked():
-            if x["token"] == player.token:
-                live_rank = x["rank"]
-                break
+        if player.token in self.room.participants:
+            my_taps = self.taps.get(player.token, 0)
+            live_rank = 1 + sum(
+                1 for tok in self.room.participants if self.taps.get(tok, 0) > my_taps
+            )
         r = self.result_by_token.get(player.token)
         return {
             "taps": self.taps.get(player.token, 0),

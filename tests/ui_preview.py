@@ -188,7 +188,7 @@ def main():
             players[0].wait_for_timeout(350)
             host.screenshot(path=os.path.join(SHOTS, "host-05-tap-running.png"))
             players[0].screenshot(path=os.path.join(SHOTS, "play-01-tap-running.png"))
-            host.wait_for_selector(".result-screen", timeout=13000)
+            host.wait_for_selector(".result-screen", timeout=26000)
             host.wait_for_timeout(900)
             host.screenshot(path=os.path.join(SHOTS, "host-06-tap-result.png"))
             players[0].wait_for_selector(".p-result-card", timeout=4000)
