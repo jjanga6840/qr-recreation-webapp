@@ -473,7 +473,7 @@
     const addLbl = add.querySelector('.lbl');
     if (addLbl) addLbl.textContent = locked ? '작성 잠금 중' : '글 남기기';
     add.classList.toggle('locked', locked);
-    add.setAttribute('aria-disabled', locked ? 'true' : 'false');
+    add.setAttribute('title', locked ? '호스트가 작성을 잠가 두었어요' : '새 글 남기기');
     const fab = $('fabAdd');
     fab.textContent = locked ? '🔒' : '＋';
     fab.classList.toggle('locked', locked);
