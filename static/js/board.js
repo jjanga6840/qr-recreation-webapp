@@ -530,6 +530,42 @@
     return c;
   }
 
+  function estimateCardHeight(p, colW) {
+    // 담벼락(메이슨리) 열 배분용 대략 높이 (정확한 픽셀이 아니라 균형 잡기용)
+    let hgt = 108; // 헤더 + 푸터 + 여백
+    const text = p.text || '';
+    if (text) {
+      const charsPerLine = Math.max(8, Math.floor((colW - 28) / 15));
+      const lines = text.split('\n').reduce((acc, ln) => acc + Math.max(1, Math.ceil(ln.length / charsPerLine)), 0);
+      hgt += lines * 23.5;
+    }
+    if (p.image) {
+      const imgW = p.imageW || 1000;
+      const imgH = p.imageH || 600;
+      hgt += Math.min(420, Math.max(90, (colW - 20) * imgH / imgW)) + 16;
+    }
+    if (openComments.has(p.id)) {
+      hgt += (p.comments ? p.comments.length : 0) * 62 + 56;
+    }
+    return hgt;
+  }
+
+  function renderWall(root, sorted) {
+    const width = root.clientWidth || Math.max(300, window.innerWidth - 36);
+    let n = Math.max(1, Math.min(5, Math.floor((width + 18) / (290 + 18))));
+    if (window.innerWidth <= 720) n = 1;
+    const gap = 18;
+    const colW = (width - gap * (n - 1)) / n;
+    const cols = Array.from({ length: n }, () => ({ hgt: 0, el: h('div', { class: 'wall-col' }) }));
+    sorted.forEach((p) => {
+      let best = cols[0];
+      for (const c of cols) if (c.hgt < best.hgt) best = c;
+      best.el.appendChild(makeCard(p));
+      best.hgt += estimateCardHeight(p, colW) + gap;
+    });
+    cols.forEach((c) => root.appendChild(c.el));
+  }
+
   function renderPosts() {
     if (!meta) return;
     renderPending();
@@ -542,6 +578,10 @@
     $('emptyState').classList.toggle('hidden', approved.length > 0);
     if (!approved.length) return;
 
+    if (layout === 'wall') {
+      renderWall(root, sorted);
+      return;
+    }
     if (layout === 'columns') {
       const cols = (meta.columns && meta.columns.length) ? meta.columns.slice() : ['글'];
       const hasExtra = sorted.some((p) => p.section && !cols.includes(p.section));
@@ -1377,6 +1417,15 @@
         if (ts) el.textContent = relTime(ts);
       });
     }, 30000);
+
+    // 창 크기가 바뀌면 담벼락 열 개수/배분을 다시 계산
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (meta && meta.layout === 'wall' && posts.some((p) => p.approved)) renderPosts();
+      }, 180);
+    });
   }
 
   function init() {
