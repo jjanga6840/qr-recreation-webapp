@@ -252,7 +252,7 @@ button { font-family: inherit; }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .controls .btn { flex: 1 1 auto; }
 .controls .btn .sub { font-size: 11px; opacity: .8; display: block; font-weight: 700; }
-.ctrl-foot { display: flex; justify-content: space-between; margin-top: 9px; gap: 8px; }
+.ctrl-foot { display: flex; justify-content: space-between; flex-wrap: wrap; margin-top: 9px; gap: 8px; }
 
 /* ------------------------------------------------------------ footer */
 .footer { flex: 0 0 auto; min-height: clamp(76px, 9vh, 104px); display: flex; align-items: center; gap: 14px; padding: 0 22px 10px; }

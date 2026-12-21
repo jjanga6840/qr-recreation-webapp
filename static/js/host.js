@@ -64,6 +64,11 @@
     state = st;
     clockOffset = (st.serverNow || Date.now()) - Date.now();
     renderAll();
+    // ?practice=1 — 로비에서 자동으로 연습 경기를 한 번 시작 (시연·촬영용)
+    if (practiceAuto && !practiceAutoDone) {
+      practiceAutoDone = true;
+      setTimeout(() => startPractice(), 60);
+    }
   }
 
   /* ------------------------------------------------------------- actions */
@@ -363,8 +368,58 @@
 
   /* ------------------------------------------------------------- stage */
   Arcade.sound($('sound'));
+
+  // 🚣 연습 경기(데모) — 서버·방 상태를 건드리지 않는 클라이언트 전용 연습 레이스
+  let practiceAuto = new URLSearchParams(location.search).get('practice') === '1';
+  let practiceAutoDone = false;
+  function ensureArcadeStage() {
+    if (!$('arcadeStage')) {
+      $('stage').innerHTML = '<canvas class="arcadeStage" id="arcadeStage"></canvas>';
+      followStage($('arcadeStage'), Arcade.mount, (view, t) => view.draw(state ? state.game : null, serverNow(), t));
+    }
+    $('arcadeStage').setAttribute('aria-label', '🚣 연습 경기 (데모)');
+  }
+  function setPracticeBtn() {
+    const b = $('btnPractice');
+    if (!b) return;
+    const on = Arcade.practice.isActive();
+    b.textContent = on ? '⏹ 연습 경기 끝내기' : '🚣 연습 경기';
+    b.classList.toggle('primary', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
+  function startPractice() {
+    const g = state && state.game;
+    if (g && !['idle', 'result', 'done'].includes(g.status)) {
+      toast('실제 경기가 진행 중이에요 — 끝난 뒤에 연습 경기를 켜 주세요');
+      return;
+    }
+    ensureArcadeStage();
+    Arcade.practice.start();
+    setPracticeBtn();
+  }
+  function stopPractice() {
+    Arcade.practice.stop();
+    setPracticeBtn();
+    stageKey = '';
+    renderStage();
+  }
+  // 전원 완주 후 약 3초 뒤 자동 종료 → 로비/대기 화면으로 복귀
+  Arcade.practice.onEnd(() => { setPracticeBtn(); stageKey = ''; renderStage(); });
+
   function renderStage() {
     const g = state.game;
+    if (Arcade.practice.isActive()) {
+      // 연습 중 실제(서버) 경기가 시작되면 연습은 즉시 중단하고 실제 경기를 그린다
+      if (g && !['idle', 'result', 'done'].includes(g.status)) {
+        Arcade.practice.stop();
+        setPracticeBtn();
+        stageKey = '';
+      } else {
+        // 연습 중에는 실제 상태 페인트가 연습 화면을 덮어쓰지 않는다
+        ensureArcadeStage();
+        return;
+      }
+    }
     let key = 'lobby';
     if (g) {
       const s = g.state || {};
@@ -380,7 +435,7 @@
       if (Arcade.accepts(g)) {
         if (!$('arcadeStage')) {
           $('stage').innerHTML='<canvas class="arcadeStage" id="arcadeStage"></canvas>';
-          followStage($('arcadeStage'),Arcade.mount,(view,t)=>view.draw(state.game,serverNow(),t));
+          followStage($('arcadeStage'),Arcade.mount,(view,t)=>view.draw(state?state.game:null,serverNow(),t));
         }
         $('arcadeStage').setAttribute('aria-label',g.name);
       } else if (g?.id !== 'call_puppy' || !$('cpMain')) mountStage();
@@ -1131,7 +1186,7 @@
     const view=make(root);
     function frame(t) {
       if (!root.isConnected) {view.dispose(); return;}
-      draw(view,t/1000,state.game.state || {});
+      draw(view,t/1000,state&&state.game?(state.game.state||{}):{});
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
@@ -1986,6 +2041,10 @@
   $('btnFullscreen').onclick = () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
     else document.exitFullscreen?.().catch(() => {});
+  };
+  $('btnPractice').onclick = () => {
+    if (Arcade.practice.isActive()) stopPractice();
+    else startPractice();
   };
   $('btnClearGame').onclick = () => {
     if (!state || !state.game) return;
