@@ -17,6 +17,7 @@
 |---|---|
 | 🖥 **무대 전광판** (`/host`) | 고대비 다크 UI · 자동 QR + 접속 URL + 방 코드 · 실시간 접속 인원·참가자 명단 · 게임 선택/진행 컨트롤 · **실시간 순위표(TOP 10 + 1·2·3위 포디움)** · **전광판 탄막**(오른쪽→왼쪽으로 슉!) |
 | 📱 **관객 스마트폰** (`/play`) | 닉네임(최대 10자)만으로 즉시 입장 · 상단에 **내 점수·내 등수** 실시간 표시 · 진행 중인 게임 컨트롤러 자동 전환 · 하단에 **응원 메시지(탄막) 보내기** |
+| 📋 **자체 협업 보드** (`/board`) | 패들렛 스타일 실시간 스티키노트 보드 · **무료 3개 제한 없음** · 담벼락·열·타임라인 3종 레이아웃 실시간 전환 · 글·사진(자동 리사이즈, 최대 1.5MB)·이모지 반응(❤️👍👏🎉)·댓글 · **대형 QR 모달**·전체화면 · 작성자 본인 삭제 + **호스트 PIN** 모더레이션(고정·삭제·승인 모드·작성 잠금·설정·전체 삭제·JSON/CSV 내보내기) |
 | ⚡ **광클 배틀** | 3·2·1 카운트다운 → 10초/15초 연타 · 탭 1회 = 1점 + 순위 보너스(1위 +100, 2위 +70, 3위 +50, 4위 +30, 5위 +20) · 실시간 연타 순위 |
 | ⭕❌ **OX 퀴즈** | 5문항 내장(JSON 수정) · 정답 100점 + **빠른 정답 스피드 보너스**(최대 +50) · 정답 공개 시 O/X 분포·설명·가장 빠른 정답자 표시 |
 | 🔤 **초성 퀴즈** | 5문항 내장(JSON 수정) · 초성+힌트를 보고 **먼저 맞힌 순서대로 차등 점수**(1등 100, 2등 80, 3등 60, 4등 50 …) |
@@ -59,6 +60,7 @@ pip install -r requirements.txt
 python app.py
 # → 무대 화면:  http://localhost:3000/host
 # → 관객 참가:  http://localhost:3000/play?room=4829
+# → 자체 협업 보드: http://localhost:3000/board
 ```
 - 다른 포트를 쓰려면: `PORT=8080 python app.py` (Windows: `set PORT=8080 && python app.py`)
 - 방 코드 변경: `ROOM_CODE=1234 python app.py`
@@ -305,6 +307,22 @@ option_defs = [{"key": "duration", "label": "게임 시간", "choices": [
 
 ---
 
+## 📋 자체 실시간 협업 보드 (`/board`)
+
+패들렛(Padlet) 스타일의 **실시간 스티키노트 보드**가 같은 서버에 포함돼 있어요. 무료 플랜의 **3개 제한 없이** 원하는 만큼 보드를 만들 수 있습니다.
+
+- **만들기** — `/board` 에서 제목·설명·레이아웃(담벼락/열/타임라인)·배경 테마(6종)·호스트 PIN(숫자 4~8자리)을 정해 생성
+- **참여** — 보드 화면의 `📱 QR 크게 보기` 모달(전광판용 대형 QR + 링크 복사) 또는 주소 공유 → 설치·로그인 없이 이름만 쓰고 글·사진·반응·댓글
+- **카드** — 6가지 스티키노트 색, 사진(브라우저에서 최대 1280px JPEG 로 자동 리사이즈 후 **1.5MB 이하**만 서버 전송), ❤️ 👍 👏 🎉 반응 토글, 댓글, 📌 고정 배지
+- **레이아웃 3종** — 담벼락(메이슨리) / 열(섹션별 칼럼) / 타임라인(시간순) — 호스트 모드에서 바꾸면 참여자 화면에 실시간 반영
+- **모더레이션** — 내 브라우저 토큰(localStorage)으로 본인 글·댓글 삭제/수정, **호스트 PIN** 으로 임의 삭제·고정·승인 모드(대기 글 승인·거절)·작성 잠금·설정(제목·설명·테마·섹션·PIN 변경)·전체 삭제·JSON/CSV 내보내기·보드 삭제
+- **욕설 필터** — 글·이름·댓글·제목·설명에 기존 `engine/profanity.py` 재사용
+- **저장** — `data/boards.json` 에 원자적(임시 파일 → replace)으로 저장하고 사진은 `data/uploads/` 에 저장. PIN·브라우저 토큰은 원문이 아닌 해시만 보관
+
+> ⚠️ **한계** — Railway 무료 플랜 같은 임시 컨테이너 파일시스템에서는 **재배포·재시작 시 보드와 사진이 초기화될 수 있어요.** 오래 보관하려면 영속 볼륨(또는 외부 DB) 연결이 필요합니다. 행사 당일 현장 데이터 용도로는 충분하며, 행사 후 필요하면 **호스트 모드 → ⬇️ CSV/JSON 내보내기**로 백업해 두세요.
+
+---
+
 ## ⚙️ 환경변수 · 주소 정리
 
 | 환경변수 | 기본값 | 설명 |
@@ -314,6 +332,8 @@ option_defs = [{"key": "duration", "label": "게임 시간", "choices": [
 | `PUBLIC_URL` | (없음) | QR에 넣을 공개 주소를 강제 지정. 예: `https://my-app.onrender.com` |
 | `ROOM_CODE` | `4829` | 기본 방 코드 |
 | `HOST_PIN` | (없음) | 설정하면 `/host` 입장 시 PIN 요구 |
+| `BOARD_DATA_FILE` | `data/boards.json` | 자체 협업 보드 JSON 저장 파일 경로 |
+| `BOARD_UPLOAD_DIR` | `data/uploads/` | 보드에 첨부된 사진 파일 저장 폴더 |
 | `TRUST_PROXY` | `1` | 리버스 프록시의 `X-Forwarded-*` 헤더 신뢰 (끄려면 `0`) |
 
 **QR에 들어가는 주소 결정 순서**
@@ -328,6 +348,10 @@ option_defs = [{"key": "duration", "label": "게임 시간", "choices": [
 | `/api/config?room=4829` | 방 정보·참가 URL(JSON) |
 | `/api/qr.svg?room=4829` | QR 코드 SVG (외부 CDN 없이 서버가 직접 생성) |
 | `/healthz` | 상태 확인(헬스체크) |
+| `/board` | 자체 협업 보드 목록 + 새 보드 만들기 |
+| `/board/<board_id>` | 실시간 협업 보드 화면 (참여자 폰 + 프로젝터 겸용) |
+| `/board/api/boards/...` | 보드 REST API (생성·설정·글/사진/반응/댓글·고정·승인·잠금·초기화·내보내기) |
+| `/board/media/<file>` | 보드에 첨부된 사진 파일 |
 
 ---
 
@@ -336,6 +360,7 @@ option_defs = [{"key": "duration", "label": "게임 시간", "choices": [
 ```
 qr-recreation-webapp/
 ├── app.py                  # Flask + Socket.IO 서버 (라우트·이벤트·백그라운드 루프)
+├── board.py                # 📋 자체 협업 보드 (라우트·Socket.IO·JSON 파일 저장·사진 업로드)
 ├── engine/
 │   ├── room.py             # 방 상태: 참가자·점수·순위·탄막·게임 진행·브로드캐스트
 │   ├── url_utils.py        # 참가 URL 계산 (PUBLIC_URL → X-Forwarded-* → LAN IP)
@@ -362,13 +387,19 @@ qr-recreation-webapp/
 │       └── chosung_quiz.json   # 초성 문제 (여기서 수정!)
 ├── templates/
 │   ├── host.html           # 무대 전광판
-│   └── play.html           # 관객 폰 화면
+│   ├── play.html           # 관객 폰 화면
+│   ├── board_list.html     # 자체 협업 보드 목록·만들기
+│   ├── board.html          # 자체 협업 보드 화면
+│   └── board_404.html      # 없는 보드 안내
 ├── static/
-│   ├── css/host.css, play.css
-│   ├── js/host.js, play.js
+│   ├── css/host.css, play.css, board.css
+│   ├── js/host.js, play.js, board.js, board_list.js
 │   └── vendor/socket.io.min.js   # 외부 CDN 없이 오프라인 동작용 (Socket.IO v4.8.1, MIT)
+├── data/                   # (런타임 생성) boards.json + uploads/ 사진 — git 제외
 ├── tests/
-│   ├── test_e2e.py         # 실제 서버 E2E 테스트 (660여 개 체크, 브라우저 불필요)
+│   ├── test_e2e.py         # 실제 서버 E2E 테스트 (800여 개 체크, 브라우저 불필요)
+│   ├── test_board.py       # 자체 협업 보드 자동 테스트 (unittest, REST+Socket.IO)
+│   ├── test_stage.py       # 무대 스테이지 단위 테스트 (unittest)
 │   └── ui_preview.py       # (선택) Playwright 브라우저 UI 검증 + 스크린샷
 ├── preview-host.png, preview-play.png   # 미리보기 스크린샷
 ├── requirements.txt
@@ -384,6 +415,7 @@ qr-recreation-webapp/
 ### 자동 테스트 (브라우저 불필요, 약 1분)
 ```bash
 python tests/test_e2e.py
+python -m unittest discover -s tests -p "test_*.py"   # 보드(test_board) + 스테이지(test_stage)
 ```
 > `requests`·`python-socketio`·`simple-websocket` 이 필요합니다. `requirements.txt` 에 모두 들어 있으니 `pip install -r requirements.txt` 후 실행하세요.
 실제 서버를 띄워 가상 참가자 3명 + MC로 다음을 검증합니다:

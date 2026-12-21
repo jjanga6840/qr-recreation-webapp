@@ -23,6 +23,7 @@ from flask import Flask, Response, abort, jsonify, redirect, render_template, re
 from flask_socketio import SocketIO
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from board import init_board as init_board_feature
 from engine import qr_svg, url_utils
 from engine.room import RoomManager
 
@@ -56,6 +57,9 @@ def _emit(event: str, payload, sid: str):
 
 manager = RoomManager(_emit)
 manager.ensure(DEFAULT_ROOM)  # 기본 방은 항상 존재
+
+# 📋 패들렛 스타일 자체 협업 보드 (/board, /board/<id>, /board/api/...)
+board_store = init_board_feature(app, socketio)
 
 # socket id -> {'role': 'host'|'player', 'room': code, 'token': ...}
 sid_ctx: dict[str, dict] = {}
@@ -186,6 +190,10 @@ def _detach_sid(sid: str):
 @socketio.on("disconnect")
 def on_disconnect():
     _detach_sid(request.sid)
+    try:
+        board_store.cleanup_sid(request.sid)
+    except Exception:
+        pass
 
 
 @socketio.on("player:join")
@@ -352,6 +360,7 @@ def _print_banner(port: int):
     else:
         print(f"  📱  같은 와이파이 폰   : http://{lan}:{port}/play?room={DEFAULT_ROOM}")
     print(f"  🔑  기본 방 코드       : {DEFAULT_ROOM}")
+    print(f"  📋  자체 협업 보드     : http://localhost:{port}/board")
     print(f"  ❤️  상태 확인          : http://localhost:{port}/healthz")
     print("=" * 62)
 

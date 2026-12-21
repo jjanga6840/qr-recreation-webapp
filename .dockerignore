@@ -10,3 +10,4 @@ tests/
 *.log
 .DS_Store
 tmp/
+data/
