@@ -46,7 +46,35 @@
   </header>
 
   <button class="btn" id="backShow">MC 화면 · Esc</button><main class="layout">
-    <section class="stage" id="stage" aria-live="polite"></section>
+    <div class="stage-wrap">
+      <section class="stage" id="stage" aria-live="polite"></section>
+
+      <!-- 📖 시작 전 룰 안내 오버레이 -->
+      <div id="ruleOverlay" class="rule-overlay hidden" role="dialog" aria-label="게임 룰 안내"></div>
+
+      <!-- 🎮 진행 중 공통 HUD -->
+      <div id="gameHud" class="game-hud hidden" aria-hidden="true">
+        <button id="hudSound" class="hud-sound" type="button">🔇 소리가 꺼져 있어요 — 눌러서 켜기 (M)</button>
+        <div class="hud-tr">
+          <div class="hud-ring" id="hudRing" title="남은 시간">
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+              <circle cx="50" cy="50" r="42" class="ring-bg"></circle>
+              <circle cx="50" cy="50" r="42" class="ring-fg" id="hudRingFg"></circle>
+            </svg>
+            <b id="hudRingTxt">--</b>
+          </div>
+          <button id="hudQr" class="hud-qr" type="button" title="눌러서 QR 크게 보기"><img id="hudQrImg" alt="참가 QR 코드"></button>
+        </div>
+        <div class="hud-bottom">
+          <button id="hudResult" class="hud-btn" type="button">결과 보기</button>
+          <button id="hudAbort" class="hud-btn danger" type="button">중단 (점수 반영 안 함)</button>
+          <button id="hudRestart" class="hud-btn" type="button">↺ 이 게임 처음부터</button>
+        </div>
+      </div>
+
+      <!-- 🏆 결과 시상대 오버레이 -->
+      <div id="podiumScene" class="podium-scene hidden" role="dialog" aria-label="결과 시상대"></div>
+    </div>
 
     <aside class="sidebar">
       <section class="panel lb-panel">
@@ -149,6 +177,7 @@
 <script src="/static/vendor/three.min.js"></script><script src="/static/js/park.js"></script><script src="/static/js/live.js"></script>
 <script src="/static/js/kayak-art.js"></script>
 <script src="/static/js/arcade.js"></script>
+<script src="/static/js/game-rules.js"></script>
 <script>window.__BOOT__ = {{ boot|tojson }};</script>
 <script src="{{ url_for('static', filename='js/host.js') }}"></script>
 </body>

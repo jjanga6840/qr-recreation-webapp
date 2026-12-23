@@ -131,6 +131,9 @@
     }
     renderNames();
     renderStage();
+    renderRuleOverlay();
+    updatePodium();
+    updateHud();
   }
 
   /* --------------------------------------------------------------- teams */
@@ -185,7 +188,8 @@
       const members = t.members || [];
       const names = members.map((m) => esc(m.nickname));
       const extra = (t.count || 0) > names.length ? ` +${t.count - names.length}` : '';
-      return `<div class="tlb-row ${t.rank <= 3 ? 'r' + t.rank : ''}">
+      const uniq = tl.filter((x) => x.rank === t.rank).length === 1;
+      return `<div class="tlb-row ${t.rank <= 3 && uniq ? 'r' + t.rank : ''}">
         <span class="tlb-rank">${medals[t.rank] || t.rank}</span>
         <span class="tlb-body">
           <span class="tlb-name"><span class="tlb-dot" style="background:${esc(t.color)}"></span>${esc(t.name)}</span>
@@ -210,8 +214,10 @@
     (state.teams || []).forEach((t) => { teamMap[t.id] = t; });
     el.innerHTML = lb.slice(0, 10).map((p) => {
       const tt = state.teamMode && p.teamId ? teamMap[p.teamId] : null;
+      // 동점(같은 등수)이 여러 명이면 금·은·동 줄이 겹쳐 보이지 않게 강조를 끈다
+      const uniq = lb.filter((x) => x.rank === p.rank).length === 1;
       return `
-      <li class="lb-row ${p.rank <= 3 ? 'r' + p.rank : ''}">
+      <li class="lb-row ${p.rank <= 3 && uniq ? 'r' + p.rank : ''}">
         <span class="lb-rank">${p.rank}</span>
         <span class="lb-name">${esc(p.nickname)}${p.online ? '' : '<span class="off-dot" title="오프라인"></span>'}${tt ? `<span class="lb-team-tag" style="background:${esc(tt.color)};color:${esc(tt.textColor)}">${esc(tt.name)}</span>` : ''}</span>
         <span class="lb-score">${p.score}</span>
@@ -378,6 +384,226 @@
     track.style.animationDuration = Math.max(14, names.length * 2.2) + 's';
     void track.offsetWidth;
     track.style.animation = '';
+  }
+
+
+  /* ------------------------------------------------ 📖 룰 안내 / HUD / 🏆 시상대 */
+  function rankUniq(list, rank) { return list.filter((x) => x.rank === rank).length === 1; }
+
+  function renderRuleOverlay() {
+    const el = $('ruleOverlay');
+    if (!el) return;
+    const g = state && state.game;
+    const rules = g && window.GameRules ? window.GameRules.get(g.id) : null;
+    const show = !!g && g.status === 'idle' && !!rules && !practiceId;
+    el.classList.toggle('hidden', !show);
+    if (!show) { el.dataset.sig = ''; return; }
+    const opts = g.options || {};
+    const sig = [g.id, JSON.stringify(opts), state.teamMode ? 1 : 0, state.totalCount || 0].join('|');
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    const curMode = opts.mode || 'team';
+    const modes = rules.modes && state.teamMode ? `<div class="rule-modes">
+        <span class="rule-modes-label">👥 경기 방식</span>
+        <button type="button" class="rule-mode-btn ${curMode === 'team' ? 'active' : ''}" data-mode="team"><span>${esc(rules.modes.team.label)}</span><small>${esc(rules.modes.team.desc)}</small></button>
+        <button type="button" class="rule-mode-btn ${curMode === 'rep' ? 'active' : ''}" data-mode="rep"><span>${esc(rules.modes.rep.label)}</span><small>${esc(rules.modes.rep.desc)}</small></button>
+      </div>
+      <div class="rule-note">💡 ${esc(rules.modes.note || '')}</div>` : '';
+    const soloNote = rules.modes && !state.teamMode ? `<div class="rule-note">👤 지금은 개인전 — 모두가 각자 뛰어요 (팀전을 켜면 단체전/대표자를 고를 수 있어요)</div>` : '';
+    el.innerHTML = `
+      <div class="rule-top">
+        <span class="rule-pill">${esc(state.teamMode ? '팀전' : '개인전')} · 참가 ${state.totalCount || 0}명</span>
+      </div>
+      <div class="rule-body">
+        <div class="rule-left">
+          <span class="rule-emoji">${esc(g.emoji)}</span>
+          <span class="rule-tag">${esc(rules.tag || '')}</span>
+          <h1 class="rule-title">${esc(rules.headline || g.name)}</h1>
+          <p class="rule-sub">${esc(rules.sub || '')}</p>
+          <ol class="rule-steps">
+            ${(rules.steps || []).map((t, i) => `<li><b>${i + 1}</b><span>${esc(t)}</span></li>`).join('')}
+          </ol>
+          ${modes}
+          ${soloNote}
+          ${(!rules.modes && rules.note) ? `<div class="rule-note">💡 ${esc(rules.note)}</div>` : ''}
+        </div>
+        <div class="rule-right">
+          <span class="rp-label">폰에서는 이렇게!</span>
+          <div class="rp-phone">${rules.phone || ''}</div>
+        </div>
+      </div>
+      <div class="rule-foot">
+        <button type="button" class="btn primary rule-start"><kbd>Space</kbd> ▶ 게임 시작</button>
+        <button type="button" class="btn ghost rule-practice">🎯 연습하기 <small>(점수 X)</small></button>
+        <button type="button" class="btn ghost rule-other">↩ 다른 게임 고르기</button>
+        <span class="spacer"></span>
+        <span class="rule-foot-hint">시작 전에 규칙을 확인하세요 · Space = 시작 · M = 소리 켜기</span>
+      </div>`;
+    el.querySelectorAll('.rule-mode-btn').forEach((b) => {
+      b.onclick = () => sendAction('set_option', { key: rules.modes.key, value: b.dataset.mode });
+    });
+    el.querySelector('.rule-start').onclick = () => sendAction('start', {});
+    el.querySelector('.rule-practice').onclick = () => startPractice(g.id);
+    el.querySelector('.rule-other').onclick = () => sendAction('clear_game', {});
+  }
+  window.__qrrRulesHidden = () => $('ruleOverlay').classList.contains('hidden');
+
+  let hudSig = '';
+  function gameIsActive(g) { return !!g && !['idle', 'result', 'done'].includes(g.status); }
+
+  function hudTimer(g, s, now) {
+    const pick = (end, totalMs) => {
+      if (!end) return null;
+      const remainMs = Math.max(0, end - now);
+      return { remain: remainMs / 1000, frac: totalMs > 0 ? Math.max(0, Math.min(1, remainMs / totalMs)) : 0 };
+    };
+    if (g.status === 'countdown' && s.countdownEndsAt) return pick(s.countdownEndsAt, 3000);
+    if (g.id === 'flash_memory' && s.phase === 'show' && s.showEndsAt) return pick(s.showEndsAt, Math.max(400, s.showEndsAt - (s.showStartsAt || s.showEndsAt - 1000)));
+    if (s.endsAt) {
+      let totalMs = 0;
+      if (s.startedAt) totalMs = s.endsAt - s.startedAt;
+      else if (g.options && g.options.duration) totalMs = g.options.duration * 1000;
+      else if (s.questionTime) totalMs = s.questionTime * 1000;
+      else if (s.duration) totalMs = s.duration * 1000;
+      else totalMs = Math.max(1000, s.endsAt - now);
+      return pick(s.endsAt, totalMs);
+    }
+    if (s.signalEndsAt) return pick(s.signalEndsAt, 4000);
+    if (s.frameEndsAt) return pick(s.frameEndsAt, 20000);
+    if (s.setEndsAt) return pick(s.setEndsAt, 30000);
+    return null;
+  }
+
+  function updateHud() {
+    const hud = $('gameHud');
+    if (!hud) return;
+    const g = state && state.game;
+    const show = gameIsActive(g) && !practiceId;
+    hud.classList.toggle('hidden', !show);
+    const sb = $('hudSound');
+    if (sb) {
+      const on = ($('sound') || {}).getAttribute && $('sound').getAttribute('aria-pressed') === 'true';
+      sb.classList.toggle('off', !!on);
+    }
+    if (!show) return;
+    const s = g.state || {};
+    const now = serverNow();
+    const t = hudTimer(g, s, now);
+    const ring = $('hudRingFg');
+    const txt = $('hudRingTxt');
+    if (ring) {
+      const C = 2 * Math.PI * 42;
+      ring.style.strokeDasharray = C.toFixed(1);
+      const frac = t ? t.frac : 1;
+      ring.style.strokeDashoffset = (C * (1 - frac)).toFixed(1);
+      ring.style.stroke = (t && t.remain <= 5) ? '#ff5c7a' : '#7fe7ff';
+      ring.parentElement.style.visibility = t ? 'visible' : 'hidden';
+    }
+    if (txt) txt.textContent = t ? (t.remain >= 10 ? String(Math.ceil(t.remain)) : t.remain.toFixed(1)) : '–';
+  }
+
+  let sessionBest = {};
+  function normalizeResults(g) {
+    const s = g.state || {};
+    let arr = null;
+    for (const key of ['results', 'winners', 'rankings']) {
+      if (Array.isArray(s[key]) && s[key].length) { arr = s[key]; break; }
+    }
+    if (arr) {
+      const rows = arr.map((r, i) => ({
+        rank: Number(r.rank ?? i + 1),
+        name: String(r.nickname ?? r.name ?? r.driverName ?? ''),
+        color: r.color || (r.team && r.team.color) || '#ffd166',
+        value: r.points ?? r.total ?? r.score ?? r.level ?? r.dist ?? 0,
+        sub: r.isTeam ? ((r.repName ? ('대표 ' + r.repName) : '팀') + (r.memberCount ? ' · ' + r.memberCount + '명' : '')) : '',
+      })).filter((r) => r.name);
+      rows.sort((a, b) => a.rank - b.rank);
+      if (rows.length) return rows;
+    }
+    return (state.leaderboard || []).slice(0, 10).map((p) => ({ rank: p.rank, name: p.nickname, color: '#ffd166', value: p.score, sub: '' }));
+  }
+
+  function updatePodium() {
+    const el = $('podiumScene');
+    if (!el) return;
+    const g = state && state.game;
+    const done = !!g && ['result', 'done'].includes(g.status);
+    el.classList.toggle('hidden', !done);
+    if (!done) { el.dataset.sig = ''; return; }
+    const rows = normalizeResults(g);
+    const top = rows.slice(0, 3);
+    const lb = state.leaderboard || [];
+    const sig = [g.id, g.status, top.map((r) => r.name + ':' + r.value).join(','), lb.slice(0, 5).map((p) => p.nickname + ':' + p.score).join(',')].join('|');
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+
+    // 대회 신기록(OR) — 세션 메모리 기준
+    const bestNow = rows.reduce((m, r) => Math.max(m, Number(r.value) || 0), 0);
+    const prev = sessionBest[g.id];
+    const isNew = prev === undefined || bestNow > prev;
+    if (isNew) sessionBest[g.id] = bestNow;
+    const best = sessionBest[g.id];
+    let orHtml;
+    if (isNew && prev !== undefined) {
+      orHtml = `<div class="pod-or-row"><span class="pod-or-badge">OR</span><span class="pod-or-score">${bestNow}점</span><span class="pod-or-note">🎉 대회 신기록! 이전 기록 ${prev}점 → ${bestNow}점</span></div>`;
+    } else if (isNew) {
+      orHtml = `<div class="pod-or-row"><span class="pod-or-badge">OR</span><span class="pod-or-score">${bestNow}점</span><span class="pod-or-note">오늘 첫 기록!</span></div>`;
+    } else {
+      orHtml = `<div class="pod-or-row"><span class="pod-or-badge">OR</span><span class="pod-or-score">${best}점</span></div><div class="pod-or-none">오늘 최고 기록 · 이번 최고 ${bestNow}점</div>`;
+    }
+    const mvpRows = lb.slice(0, 5).map((p, i) => `<div class="pod-mvp-row ${i === 0 ? 'r1' : ''}"><i>${i + 1}</i><span>${esc(p.nickname)}</span><b>${p.score}점</b></div>`).join('') || '<div class="pod-empty-note">참가자가 없어요</div>';
+    const cols = [[top[1], 2, '🥈'], [top[0], 1, '🥇'], [top[2], 3, '🥉']].map(([r, place, medal]) => {
+      if (!r) return `<div class="pod-col p${place}"><div class="pod-block"><b>${place}</b></div></div>`;
+      return `<div class="pod-col p${place}" style="--pc:${esc(r.color)}">
+        <div class="pod-avatar">${place === 1 ? '<span class="pod-crown">👑</span>' : ''}${place === 1 ? '🏅' : place === 2 ? '😄' : '😎'}</div>
+        <div class="pod-medal">${medal} ${place}위</div>
+        <div class="pod-name">${esc(r.name)}</div>
+        <div class="pod-line">${esc(r.sub || '')}${r.sub ? ' · ' : ''}${esc(String(r.value))}${g.id === 'flash_memory' ? '단계' : '점'}</div>
+        <div class="pod-block"><b>${place}</b><span>+${esc(String(r.value))}</span></div>
+      </div>`;
+    }).join('');
+    const restLine = rows.slice(3, 8).map((r) => `${r.rank}위 ${esc(r.name)} ${esc(String(r.value))}`).join('   ·   ');
+    el.innerHTML = `
+      <div class="podium-top">
+        <span class="rule-pill">${esc(state.teamMode ? '팀전' : '개인전')} · 참가 ${state.totalCount || 0}명</span>
+        <h2 class="podium-title">${esc(g.emoji)} ${esc(g.name)} 결과 🏆</h2>
+      </div>
+      <div class="podium-body">
+        <div class="podium-left">
+          <div class="podium-stage">${cols}</div>
+          ${restLine ? `<div class="pod-empty-line">${restLine}</div>` : ''}
+        </div>
+        <div class="podium-right">
+          <div class="pod-card pod-or">
+            <div class="pod-card-title">🏆 대회 신기록 (OR)</div>
+            ${orHtml}
+          </div>
+          <div class="pod-card">
+            <div class="pod-card-title">🌟 오늘의 MVP TOP 5 <small>· 누적 점수</small></div>
+            ${mvpRows}
+          </div>
+        </div>
+      </div>
+      <div class="podium-foot">
+        <button type="button" class="btn primary pod-again">🔁 같은 게임 한 판 더</button>
+        <button type="button" class="btn ghost pod-undo">↩ 이 결과 취소</button>
+        <button type="button" class="btn danger pod-reset">🧹 점수 리셋</button>
+        <span class="rule-foot-hint">${practiceId ? '연습 경기 · 실제 점수에는 반영되지 않아요' : '이 결과 취소 = 이번 판 점수를 시작 전으로 되돌려요'}</span>
+      </div>`;
+    el.querySelector('.pod-again').onclick = () => {
+      if (practiceId) return startPractice(practiceId);
+      sendAction('restart', {});
+    };
+    el.querySelector('.pod-undo').onclick = () => {
+      if (practiceId) return startPractice(practiceId);
+      if (!confirm('이번 판 결과를 취소하고 점수를 시작 전으로 되돌릴까요?')) return;
+      sendAction('abort', {});
+    };
+    el.querySelector('.pod-reset').onclick = () => {
+      if (practiceId) return;
+      if (!confirm('모든 참가자의 점수를 0점으로 초기화할까요?')) return;
+      sendAction('reset_scores', {});
+    };
   }
 
   /* ------------------------------------------------------------- stage */
@@ -2095,6 +2321,30 @@
     sendAction('reset_scores', {});
   };
 
+  /* ------------------------------------------------------------ HUD bind */
+  $('hudSound').onclick = () => $('sound').click();
+  $('hudQr').onclick = () => openQrModal();
+  $('hudResult').onclick = () => { if (gameIsActive(state && state.game)) sendAction('end', {}); };
+  $('hudAbort').onclick = () => {
+    if (!gameIsActive(state && state.game)) return;
+    if (!confirm('이 게임을 중단할까요? 지금까지의 점수는 반영되지 않아요.')) return;
+    sendAction('abort', {});
+  };
+  $('hudRestart').onclick = () => {
+    if (!gameIsActive(state && state.game)) return;
+    if (!confirm('이 게임을 처음부터 다시 시작할까요?')) return;
+    sendAction('restart', {});
+  };
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.key === 'm' || e.key === 'M') { e.preventDefault(); $('sound').click(); }
+    if (e.key === ' ' && state && state.game && state.game.status === 'idle' && !$('ruleOverlay').classList.contains('hidden')) {
+      e.preventDefault();
+      sendAction('start', {});
+    }
+  });
+
   /* ---------------------------------------------------------------- clock */
   function tickClock() {
     const d = new Date();
@@ -2102,7 +2352,7 @@
   }
   tickClock();
   setInterval(tickClock, 1000);
-  setInterval(tickTimers, 100);
+  setInterval(() => { tickTimers(); updateHud(); }, 100);
   window.addEventListener('resize', () => {
     // 레인 위치는 다음 메시지부터 새 크기로 계산, URL 글씨는 새 폭에 맞춰 다시 맞춤
     if (state && !state.game) fitStageText();
@@ -2115,6 +2365,7 @@
   const qrSrc = `/api/qr.svg?room=${encodeURIComponent(ROOM)}`;
   $('footerQr').src = qrSrc;
   $('qrModalImg').src = qrSrc;
+  if ($('hudQrImg')) $('hudQrImg').src = qrSrc;
   $('qrModalCode').textContent = ROOM;
   $('qrModalUrl').textContent = displayJoinUrl(BOOT.joinUrl || '');
 

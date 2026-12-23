@@ -88,6 +88,9 @@ class Room:
         self.danmaku_queue: deque = deque()
         self._next_danmaku_at: float = 0.0
 
+        # 게임 시작 전 점수 스냅샷 — '이 결과 취소'/'중단(점수 반영 안 함)' 때 되돌린다
+        self._pre_start = None
+
         # 화면 갱신 제어
         self._host_pending = True
         self._player_pending = True
@@ -356,12 +359,14 @@ class Room:
                     return {"ok": False, "message": "없는 게임이에요"}
                 self.game = cls(self)
                 self.game_id = gid
+                self._pre_start = None
                 self.dirty = True
                 return {"ok": True}
 
             if action == "clear_game":
                 self.game = None
                 self.game_id = None
+                self._pre_start = None
                 self.dirty = True
                 return {"ok": True}
 
@@ -369,8 +374,32 @@ class Room:
                 for p in self.participants.values():
                     p.score = 0
                     p.last_gain = None
+                self._pre_start = None
                 self.dirty = True
                 return {"ok": True}
+
+            if action in ("abort", "restart"):
+                if self.game is None:
+                    return {"ok": False, "message": "게임을 먼저 선택해 주세요"}
+                cls = type(self.game)
+                if action == "abort":
+                    # 점수 반영 안 함 — 시작 전 스냅샷으로 되돌리고 같은 게임의 대기 상태로
+                    self._restore_pre_start()
+                    self.game = cls(self)
+                    self.dirty = True
+                    return {"ok": True, "aborted": True}
+                # restart: 새 판을 처음부터 시작
+                self._restore_pre_start()
+                fresh = cls(self)
+                self.game = fresh
+                snap = self._snapshot_scores()
+                res = fresh.start(now)
+                if not res.get("ok"):
+                    self.game = cls(self)
+                    return res
+                self._pre_start = snap
+                self.dirty = True
+                return res
 
             # ---- 팀전 ----
             if action == "team_toggle":
@@ -458,6 +487,12 @@ class Room:
             if action == "start":
                 if self.game is None:
                     return {"ok": False, "message": "게임을 먼저 선택해 주세요"}
+                if self.game.status in ("idle", "result", "done"):
+                    snap = self._snapshot_scores()
+                    res = self.game.start(now)
+                    if res.get("ok") and self.game.status not in ("idle", "result", "done"):
+                        self._pre_start = snap
+                    return res
                 return self.game.start(now)
 
             if action == "next":
@@ -479,6 +514,20 @@ class Room:
                     return {"ok": False, "error": "server_error"}
 
             return {"ok": False, "message": "알 수 없는 동작이에요"}
+
+    def _snapshot_scores(self) -> dict:
+        return {p.token: p.score for p in self.participants.values()}
+
+    def _restore_pre_start(self):
+        snap = self._pre_start
+        self._pre_start = None
+        if not snap:
+            return
+        for tok, score in snap.items():
+            p = self.participants.get(tok)
+            if p is not None:
+                p.score = score
+                p.last_gain = None
 
     # ------------------------------------------------------------------ tick
     def tick(self, now: float):

@@ -94,5 +94,24 @@ class Practice:
             return {"type": "tap"}, rng.uniform(.09, .3)
         if gid == "tap_rush":
             return {"type": "stroke"}, .095 + .002 * i + .04 * math.sin(elapsed + i) + rng.uniform(-.025, .025)
+        if gid == "sprint_100m":
+            # 왼발·오른발 번갈아 — 같은 발이면 제자리
+            last = g.last_foot.get(self.players[i].token)
+            return {"type": "tap", "foot": "R" if last == "L" else "L"}, .15 + .012 * i + rng.uniform(-.02, .02)
+        if gid == "archery":
+            tok = self.players[i].token
+            if g.winds and g._arrows_left(tok) > 0:
+                w = g._wind_public()
+                err = rng.choice([0, 0, 0, 0, 0, 0, 0, 1, -1])
+                return {"type": "shoot", "aim": -w["cells"] + err, "pull": .85}, rng.uniform(1.0, 1.6)
+            return None, .4
+        if gid == "flash_memory":
+            if g.phase == "input":
+                exp = g.expected_next(self.players[i].token)
+                if exp:
+                    bad = g.round >= 2 and rng.random() < .025
+                    color = rng.choice([c for c in g.COLORS if c != exp]) if bad else exp
+                    return {"type": "press", "color": color}, rng.uniform(.32, .58)
+            return None, .3
         # Lucky draw rolls automatically. Bowling pauses between frames.
         return None, .2

@@ -309,7 +309,7 @@ def test_players_and_games(port):
     check(res.get("ok") is True, "MC(host) 입장", str(res)[:100])
     hs = host.latest()
     ids = [g["id"] for g in hs.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"], "게임 12종 자동 등록", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling", "sprint_100m", "archery", "flash_memory"], "게임 15종 자동 등록", ids)
 
     section("3) 참가자 입장 · 닉네임 검증")
     p1, p2, p3 = Player(base), Player(base), Player(base)
@@ -1254,7 +1254,7 @@ def test_new_games_e2e(port):
     check(res.get("ok") is True, "신규 게임 방(ng01) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"], "무대 게임 목록 12종 자동 등록", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling", "sprint_100m", "archery", "flash_memory"], "무대 게임 목록 15종 자동 등록", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -1816,8 +1816,8 @@ def test_extra_games_e2e(port):
     check(res.get("ok") is True, "2차 신규 게임 방(ng03) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"],
-          "무대 게임 목록 12종(달리기 8 · 강아지 9 · 카트 10 · 눈싸움 11 · 볼링 12)", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling", "sprint_100m", "archery", "flash_memory"],
+          "무대 게임 목록 15종(추가: 100m 달리기 13 · 양궁 14 · 반짝 기억 15)", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -2052,7 +2052,7 @@ def test_unit_final_games():
     g = KartRaceGame(room)
     room.game = g
     g._rng = _random.Random(7)
-    check(g.options == {} and g.option_defs == [], "카트: 옵션 없음(기본값)", (g.options, g.option_defs))
+    check(g.options == {"theme": "day"} and [d["key"] for d in g.option_defs] == ["theme"], "카트: 옵션 = 트랙 테마(낮 서킷/크리스마스 밤)", (g.options, g.option_defs))
     check(g.order == 10 and g.id == "kart_race", "카트: id=kart_race · order=10")
     pre = g.handle_input(ps[0], {"type": "move", "dir": 1}, 0.0)
     check(pre.get("ok") is False and pre.get("error") == "not_running", "카트: 시작 전 조작 거부", pre)
@@ -2415,8 +2415,8 @@ def test_final_games_e2e(port):
     check(res.get("ok") is True, "3차 신규 게임 방(ng05) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling"],
-          "무대 게임 목록 12종(카트 order 10 · 눈싸움 order 11 · 볼링 order 12)", ids)
+    check(ids == ["tap_rush", "ox_quiz", "chosung_quiz", "lucky_draw", "balloon_pop", "blind_timer", "color_reflex", "lucky_run", "call_puppy", "kart_race", "snowball_fight", "bowling", "sprint_100m", "archery", "flash_memory"],
+          "무대 게임 목록 15종(카트 10 · 눈싸움 11 · 볼링 12 · 신규 13~15)", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -2785,7 +2785,7 @@ def test_unit_bowling():
     cls = gi.get_game_class("bowling")
     check(cls is BowlingGame and cls.order == 12 and cls.id == "bowling", "볼링: 자동 등록 · id=bowling · order=12", cls)
     check(cls.name == "볼링" and cls.emoji == "🎳" and cls.color == "#ffce63", "볼링: 이름·이모지·색", (cls.name, cls.emoji, cls.color))
-    check([g["id"] for g in gi.list_games()][-1] == "bowling", "볼링: 게임 목록 12번째(마지막)")
+    check([g["id"] for g in gi.list_games()][11] == "bowling", "볼링: 게임 목록 12번째(이어서 신규 3종 추가)")
 
     # --- 결정적 결과 (resolve_roll)
     r_a = resolve_roll([True] * 10, 0.8, 0.0, 1)
@@ -3048,7 +3048,8 @@ def test_bowling_e2e(port):
     check(res.get("ok") is True, "볼링 방(ng08) MC 입장", str(res)[:80])
     st = host.latest()
     ids = [g["id"] for g in st.get("gamesMeta", [])]
-    check(len(ids) == 12 and ids[-1] == "bowling", "무대 게임 목록 12종 — 마지막이 bowling(order 12)", ids)
+    check(len(ids) == 15 and ids[11] == "bowling" and ids[-3:] == ["sprint_100m", "archery", "flash_memory"],
+          "무대 게임 목록 15종 — 볼링(12) 뒤 신규 3종(13~15)", ids)
     p1, p2, p3 = Player(base), Player(base), Player(base)
     for p in (p1, p2, p3):
         p.connect()
@@ -3515,6 +3516,246 @@ def test_plugin_discovery():
     check(not os.path.exists(os.path.join(ROOT, "games", "__pycache__", "zz_template_probe.cpython-312.pyc")) or True, "임시 파일 정리", "")
 
 
+def test_reference_games_e2e(port):
+    section("22) 🏃 100m 달리기 · 🏹 양궁 · 🧠 반짝 기억 + 카트 업그레이드 + 결과 취소/재시작 (실서버 E2E)")
+    base = f"http://127.0.0.1:{port}"
+    room = "rf15"
+    host = Host(base)
+    res = host.connect(room)
+    check(res.get("ok") is True, "신규 3종 방(rf15) MC 입장", str(res)[:80])
+    p1, p2, p3 = Player(base), Player(base), Player(base)
+    for p in (p1, p2, p3):
+        p.connect()
+    for p, n in zip((p1, p2, p3), ("민수", "지영", "철수")):
+        r = p.join(room, n)
+        assert r.get("ok"), r
+    host.wait_state(lambda s: s["onlineCount"] == 3, timeout=5)
+
+    # ------------------------------------------------------------ 🏃 100m 달리기 (개인전)
+    res = host.action("select_game", {"gameId": "sprint_100m"})
+    check(res.get("ok") is True, "100m 달리기 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["status"] == "idle", timeout=3)
+    g = st["game"] if st else {}
+    check(g.get("name") == "100m 달리기" and g.get("emoji") == "🏃" and g["options"] == {"duration": 75, "mode": "team"}
+          and [c["value"] for c in g["optionDefs"][1]["choices"]] == ["team", "rep"],
+          "100m 달리기: 기본 75초 · 단체전/대표자 옵션 · idle", None if not g else (g.get("options"), g.get("optionDefs")))
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("runners") == 3 and res.get("mode") == "solo" and res.get("duration") == 75.0,
+          "100m 달리기: 출발 → 3명 · 개인전 · 75초", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["status"] == "countdown", timeout=3, since=since)
+    check(st is not None and st["game"]["state"].get("countdownEndsAt"), "100m 달리기: 3초 카운트다운", None if st is None else st["game"]["state"].get("countdownEndsAt"))
+    pre = p1.input({"type": "tap", "foot": "L"})
+    check(pre.get("error") == "not_running", "100m 달리기: 카운트다운 중 터치 거부", pre)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["status"] == "running", timeout=5, since=since)
+    check(st is not None, "100m 달리기: 카운트다운 후 running")
+    a = p1.input({"type": "tap", "foot": "L"})
+    b = p1.input({"type": "tap", "foot": "L"})
+    c2 = p1.input({"type": "tap", "foot": "R"})
+    check(a.get("ok") is True and a.get("foot") == "L" and a.get("dist", 0) > 0, "100m 달리기: 왼발 터치 → 전진", a)
+    check(b.get("error") == "same_foot" and b.get("dist") == a.get("dist"), "100m 달리기: 같은 발 두 번 = 제자리", b)
+    check(c2.get("ok") is True and c2.get("dist", 0) > a.get("dist", 0), "100m 달리기: 오른발로 번갈아 → 전진", c2)
+    me = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["state"].get("status") == "running"
+                       and (s["game"]["me"].get("taps") or 0) >= 2, timeout=3)
+    check(me is not None and me["game"]["me"].get("canTap") is True and me["game"]["me"].get("remaining", 100) < 100,
+          "폰 상태: taps·남은 거리·canTap", None if me is None else me["game"]["me"])
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["state"].get("liveTotal") == 3
+                         and len(s["game"]["state"].get("runners", [])) == 3, timeout=3, since=since)
+    check(st is not None and all(r["rank"] and r["color"] for r in st["game"]["state"]["runners"]),
+          "전광판: runners 3명(순위·색) · 골인 순위/실시간 1~16위 데이터", None if st is None else [(r["name"], r["rank"], r["dist"]) for r in st["game"]["state"]["runners"]])
+    # 결과 취소 → 점수 복구 + idle
+    res = host.action("end")
+    st_done = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["status"] == "result", timeout=3, since=since)
+    check(st_done is not None and len(st_done["game"]["state"].get("results", [])) == 3, "100m 달리기: 종료 → result · 결과 3명")
+    st_sc = host.wait_state(lambda s: any(x["nickname"] == "민수" and x["score"] == 150 for x in s.get("leaderboard", [])), timeout=3, since=since)
+    score_after = next((x["score"] for x in (st_sc or {}).get("leaderboard", []) if x["nickname"] == "민수"), 0)
+    check(st_sc is not None and score_after == 150, "100m 달리기: 1위 민수 +150점 반영", score_after)
+    res = host.action("abort")
+    check(res.get("ok") is True and res.get("aborted") is True, "이 결과 취소(abort) → 점수 되돌림", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["status"] == "idle", timeout=3)
+    me_after = next((x for x in (st or {}).get("leaderboard", []) if x["nickname"] == "민수"), None)
+    check(st is not None and me_after is not None and me_after["score"] == 0, "이 결과 취소 후 민수 0점 · 게임은 idle(룰 화면)", None if me_after is None else me_after)
+    res = host.action("restart")
+    check(res.get("ok") is True, "같은 게임 한 판 더(restart) → 새 판 시작", res)
+    check((host.wait_state(lambda s: s["game"] and s["game"]["id"] == "sprint_100m" and s["game"]["status"] == "countdown", timeout=3) or {}).get("game", {}).get("status") == "countdown",
+          "restart 후 100m 달리기 다시 카운트다운")
+    host.action("abort")
+
+    # ------------------------------------------------------------ 🏹 양궁
+    res = host.action("select_game", {"gameId": "archery"})
+    check(res.get("ok") is True, "양궁 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "archery" and s["game"]["status"] == "idle", timeout=3)
+    g = st["game"] if st else {}
+    check(g.get("name") == "양궁" and g.get("emoji") == "🏹" and g["options"] == {"duration": 90, "mode": "team"},
+          "양궁: 기본 90초 · 단체전/대표자 옵션", None if not g else g.get("options"))
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("entities") == 3 and res.get("duration") == 90.0, "양궁: 시작 → 3명 · 90초", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "archery" and s["game"]["status"] == "running" and s["game"]["state"].get("wind"), timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    wind = gs.get("wind", {})
+    check(st is not None and wind.get("speed") == 2 and wind.get("cells") == wind.get("dir", 0) * 2 and "보정" in wind.get("correctLabel", ""),
+          "양궁: 1세트 바람 2m/s · 보정 칸 안내", wind)
+    check(gs.get("sets") == 3 and gs.get("arrowsPerSet") == 2 and gs.get("setEndsAt") and gs.get("endsAt"),
+          "양궁: 3세트 × 세트당 2발 · 세트/전체 타이머", {k: gs.get(k) for k in ("sets", "arrowsPerSet", "setEndsAt", "endsAt")})
+    sh1 = p1.input({"type": "shoot", "aim": -wind["cells"], "pull": 0.9})
+    check(sh1.get("ok") is True and sh1.get("score") == 10 and sh1.get("x10") is True and sh1.get("x") == 0,
+          "양궁: 바람 -2칸 보정(바람 반대쪽으로 2칸) → 10점 X10!", sh1)
+    sh2 = p1.input({"type": "shoot", "aim": -wind["cells"] + 1, "pull": 0.9})
+    check(sh2.get("ok") is True and sh2.get("score") == 9 and sh2.get("x10") is False and sh2.get("arrowsLeft") == 0,
+          "양궁: 1칸 오차 → 9점 · 세트 화살 2발 소진", sh2)
+    sh3 = p1.input({"type": "shoot", "aim": 0, "pull": 0.9})
+    check(sh3.get("error") == "no_arrows", "양궁: 세트 2발 소진 후 추가 발사 거부", sh3)
+    weak = p2.input({"type": "shoot", "aim": 0, "pull": 0.1})
+    check(weak.get("error") == "too_weak", "양궁: 너무 약한 당김 거부", weak)
+    sh4 = p2.input({"type": "shoot", "aim": -wind["cells"], "pull": 0.8})
+    sh5 = p3.input({"type": "shoot", "aim": 0, "pull": 0.8})
+    sh4b = p2.input({"type": "shoot", "aim": 0, "pull": 0.8})
+    sh5b = p3.input({"type": "shoot", "aim": -wind["cells"], "pull": 0.8})
+    check(sh4b.get("arrowsLeft") == 0 and sh5b.get("arrowsLeft") == 0, "양궁: 3명 모두 세트 2발 소진", (sh4b.get("arrowsLeft"), sh5b.get("arrowsLeft")))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "archery" and s["game"]["state"].get("round") == 2, timeout=4, since=since)
+    gs2 = st["game"]["state"] if st else {}
+    check(st is not None and gs2["wind"].get("speed") == 3, "양궁: 세트 2 → 바람 3m/s", None if st is None else gs2.get("wind"))
+    check(len(gs2.get("arrows", [])) >= 3 and any(a.get("x10") for a in gs2.get("arrows", [])) and any(p.get("x10") for p in gs2.get("pops", [])),
+          "전광판: 팀색 화살 누적 + X10! 팝업 이벤트", None if st is None else [(a["name"], a["x"], a["score"], a["x10"]) for a in gs2.get("arrows", [])[:4]])
+    check(gs2.get("live") and gs2["live"][0]["name"] == "민수" and gs2["live"][0]["score"] == 19.0,
+          "전광판: 실시간 순위 — 민수 19점 1위", gs2.get("live", [])[:2])
+    me_arch = p1.wait_state(lambda s: s["game"] and s["game"]["id"] == "archery" and (s["game"]["me"].get("shots") or []) and s["game"]["state"].get("round") == 2, timeout=3)
+    check(me_arch is not None and me_arch["game"]["me"]["score"] == 19 and me_arch["game"]["me"]["arrowsLeft"] == 2,
+          "폰 상태: 내 점수 19 · 새 세트 화살 2발", None if me_arch is None else {k: me_arch["game"]["me"].get(k) for k in ("score", "arrowsLeft", "rank")})
+    res = host.action("end")
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "archery" and s["game"]["status"] == "result", timeout=3, since=since)
+    resl = st["game"]["state"].get("results", []) if st else []
+    check(len(resl) == 3 and resl[0]["name"] == "민수" and resl[0]["points"] == 19 + 150 and resl[0]["breakdown"][0] == 19,
+          "양궁: 결과 — 민수 1위 · 점수 19 + 보너스 150 = 169 · 세트별 기록", [(r["name"], r["score"], r["points"], r["breakdown"]) for r in resl])
+    host.action("abort")
+
+    # ------------------------------------------------------------ 🧠 반짝 기억
+    res = host.action("select_game", {"gameId": "flash_memory"})
+    check(res.get("ok") is True, "반짝 기억 선택", str(res))
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "flash_memory" and s["game"]["status"] == "idle", timeout=3)
+    g = st["game"] if st else {}
+    check(g.get("name") == "반짝 기억" and g.get("emoji") == "🧠" and g["options"] == {"duration": 60},
+          "반짝 기억: 기본 60초", None if not g else g.get("options"))
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("entities") == 3 and res.get("duration") == 60.0, "반짝 기억: 시작 → 3명 · 60초", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "flash_memory" and s["game"]["status"] == "running" and s["game"]["state"].get("phase") == "show", timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    seq = gs.get("seq", [])
+    check(st is not None and gs.get("round") == 1 and len(seq) == 2 and gs.get("showEndsAt") and gs.get("showStartsAt"),
+          "반짝 기억: 1단계 = 2개 색 순서 · show 페이즈", None if st is None else (gs.get("round"), seq, gs.get("showEndsAt")))
+    early = p1.input({"type": "press", "color": seq[0] if seq else "red"})
+    check(early.get("error") == "not_input", "반짝 기억: 순서 보여주는 중 입력 거부", early)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "flash_memory" and s["game"]["state"].get("phase") == "input", timeout=4, since=since)
+    check(st is not None, "반짝 기억: show 종료 → input 페이즈")
+    seq = st["game"]["state"]["seq"] if st else []
+    wrong_color = next(c for c in ("red", "yellow", "green", "blue") if c != seq[0])
+    w = p3.input({"type": "press", "color": wrong_color})
+    check(w.get("error") == "wrong", "반짝 기억: 틀린 색 → 탈락(wrong)", w)
+    o1 = p1.input({"type": "press", "color": seq[0]})
+    o2 = p1.input({"type": "press", "color": seq[1]})
+    check(o1.get("ok") is True and o1.get("correct") is True and o2.get("ok") is True and o2.get("done") is True and o2.get("level") == 1,
+          "반짝 기억: 순서대로 누르면 +1단계", (o1, o2))
+    p2.input({"type": "press", "color": seq[0]})
+    j2 = p2.input({"type": "press", "color": seq[1]})
+    check(j2.get("ok") is True and j2.get("done") is True, "반짝 기억: 지영도 완료 → 다음 단계로", j2)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "flash_memory" and s["game"]["state"].get("round") == 2, timeout=3, since=since)
+    gs2 = st["game"]["state"] if st else {}
+    check(st is not None and gs2.get("phase") == "show" and len(gs2.get("seq", [])) == 3,
+          "반짝 기억: 2단계 → 순서 3개로 길어짐", None if st is None else (gs2.get("round"), gs2.get("seq")))
+    board = gs2.get("board", [])
+    check(len(board) == 3 and any(b["name"] == "민수" and b["level"] == 1.0 and b["popAt"] for b in board) and any(b["name"] == "철수" and b["alive"] is False for b in board),
+          "전광판: 순위 보드(레벨·탈락 여부·+1 팝업 popAt)", [(b["name"], b["level"], b["alive"], bool(b["popAt"])) for b in board])
+    res = host.action("end")
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "flash_memory" and s["game"]["status"] == "result", timeout=3, since=since)
+    resl = st["game"]["state"].get("results", []) if st else []
+    check(len(resl) == 3 and resl[0]["name"] in ("민수", "지영") and resl[0]["points"] >= 160,
+          "반짝 기억: 결과 — 도달 단계×10 + 순위 보너스", [(r["name"], r["level"], r["points"]) for r in resl])
+    host.action("abort")
+
+    # ------------------------------------------------------------ 🏎️ 카트 업그레이드 (테마·LAP·응원 피드)
+    res = host.action("select_game", {"gameId": "kart_race"})
+    check(res.get("ok") is True, "카트 레이스 선택(업그레이드 확인)", str(res))
+    res = host.action("set_option", {"key": "theme", "value": "xmas"})
+    check(res.get("ok") is True, "카트: 트랙 테마 크리스마스 밤 선택", res)
+    res = host.action("set_option", {"key": "theme", "value": "space"})
+    check(res.get("ok") is False, "카트: 없는 테마 값 거부", res)
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("karts") == 3, "카트: 출발 → 3대", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running"
+                         and s["game"]["state"].get("karts"), timeout=3, since=since)
+    gs = st["game"]["state"] if st else {}
+    check(st is not None and gs.get("theme") == "xmas" and gs.get("laps") == 2 and all(k.get("lap") in (1, 2) for k in gs.get("karts", [])),
+          "카트: 테마 xmas · laps 2 · 카트별 lap 전달", None if st is None else (gs.get("theme"), gs.get("laps"), [k.get("lap") for k in gs.get("karts", [])]))
+    check("cheerFeed" in gs and "padPops" in gs, "카트: 응원 부스터 피드(cheerFeed) · 부스터! 팝업(padPops) 채널", None if st is None else list(gs.keys())[:8])
+    check(gs.get("mode") == "solo" and gs["karts"][0]["speed"] > 0, "카트: 개인전 자동 가속 주행")
+    host.action("abort")
+
+    # ------------------------------------------------------------ 팀전: 대표자 모드 + 팀명 응원 피드 (3인)
+    res = host.action("team_toggle", {"enabled": True})
+    st_tm = host.wait_state(lambda s: s.get("teamMode") is True and len(s.get("teams") or []) == 2, timeout=3)
+    team_ids = [t["id"] for t in ((st_tm or {}).get("teams") or [])]
+    check(res.get("ok") is True and len(team_ids) == 2, "팀전 ON → 기본 2팀", team_ids)
+    r1 = p1.sio.call("player:set_team", {"teamId": team_ids[0]}, timeout=10)
+    r2 = p2.sio.call("player:set_team", {"teamId": team_ids[0]}, timeout=10)
+    r3 = p3.sio.call("player:set_team", {"teamId": team_ids[1]}, timeout=10)
+    check(all(r.get("ok") for r in (r1, r2, r3)), "관객 3명 팀 선택(민수·지영 → 청팀, 철수 → 백팀)", (r1, r2, r3))
+    res = host.action("select_game", {"gameId": "archery"})
+    res = host.action("set_option", {"key": "mode", "value": "rep"})
+    check(res.get("ok") is True, "양궁: 대표자(1명) 모드로 전환", res)
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("mode") == "rep" and res.get("entities") == 2, "양궁 대표자 모드: 팀 2개 대표만 참여", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "archery" and s["game"]["status"] == "running" and s["game"]["state"].get("wind"), timeout=3, since=since)
+    w = (st or {}).get("game", {}).get("state", {}).get("wind", {})
+    first = p1.input({"type": "shoot", "aim": -w["cells"], "pull": 0.9})
+    second = p2.input({"type": "shoot", "aim": -w["cells"], "pull": 0.9})
+    check(first.get("ok") is True and second.get("error") == "not_rep",
+          "양궁 대표자: 청팀에서 먼저 쏜 민수만 발사 · 같은 팀 지영은 거부", (first.get("score"), second))
+    third = p3.input({"type": "shoot", "aim": -w["cells"], "pull": 0.9})
+    check(third.get("ok") is True and third.get("score") == 10, "양궁 대표자: 백팀 철수는 자기 팀 대표로 참여", third)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "archery" and any(e.get("repName") == "민수" for e in s["game"]["state"].get("live", [])), timeout=3, since=since)
+    check(st is not None, "전광판: 청팀 대표 민수 표시(repName)")
+    host.action("end")
+    host.action("abort")
+    # 카트 팀전: 응원 부스터 → cheerFeed/lastBoost
+    res = host.action("select_game", {"gameId": "kart_race"})
+    check(res.get("ok") is True, "카트: 팀전 준비(대기)", res)
+    vol = p1.input({"type": "volunteer"})
+    check(vol.get("ok") is True and vol.get("volunteered") is True, "카트: 청팀 민수가 대표 운전수 자원", vol)
+    since = len(host.states)
+    res = host.action("start")
+    check(res.get("ok") is True and res.get("mode") == "team" and res.get("karts") == 2, "카트: 팀전 출발 → 2대", res)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running", timeout=3, since=since)
+    check(st is not None and st["game"]["state"].get("theme") in ("day", "xmas"), "카트: 팀전 running")
+    boosted = None
+    cheer_p1 = None
+    for i in range(24):
+        r = p2.input({"type": "cheer"})
+        if r.get("ok"):
+            cheer_p1 = r
+            if r.get("boosted"):
+                boosted = r
+                break
+        import time as _t
+        _t.sleep(0.2)
+    st = host.wait_state(lambda s: s["game"] and s["game"]["id"] == "kart_race" and s["game"]["status"] == "running"
+                         and s["game"]["state"].get("cheerFeed"), timeout=4, since=since)
+    gs = (st or {}).get("game", {}).get("state", {})
+    lb = gs.get("lastBoost") or {}
+    feed = gs.get("cheerFeed") or []
+    check(boosted is not None and lb.get("boosters", 0) >= 1 and any(f.get("name") == "청팀" and f.get("boosters", 0) >= 1 for f in feed),
+          "카트 팀전: 팀원 응원 100% → 응원 부스터! lastBoost(boosters) · cheerFeed 피드", (cheer_p1, lb, feed[:2]))
+    check("padPops" in gs and "laps" in gs and gs.get("laps") == 2, "카트: padPops · laps 채널 유지")
+    host.action("abort")
+    host.action("team_toggle", {"enabled": False})
+    host.close()
+    for p in (p1, p2, p3):
+        p.close()
+
+
 def main():
     port = int(os.environ.get("PORT", "0")) or free_port()
     print(f"▶ 테스트 서버 포트: {port}  (ROOT={ROOT})")
@@ -3537,6 +3778,7 @@ def main():
         test_unit_final_games()
         test_unit_bowling()
         test_unit_kayak()
+        test_reference_games_e2e(port)
         test_plugin_discovery()
     finally:
         proc.terminate()

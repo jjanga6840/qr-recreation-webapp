@@ -115,8 +115,8 @@ window.LiveShow=(()=>{
      const h=track/rows,unit=Math.min(h,104),finish=laneWidth*.938,origin=Math.min(laneWidth*.32,184),font=clamp(unit*.32,13,26)
      rect(0,0,W,H,'#102238')
      label('경품 달리기',W*.036,header*.5,header*.38,'white')
-     label('선두   '+sorted[0].nickname,W*.51,header*.5,header*.29,'#bcff51','center',W*.37)
-     label((rem/1000).toFixed(1)+'초',W*.96,header*.5,header*.37,'white','right')
+     label('선두   '+sorted[0].nickname,W*.44,header*.5,header*.29,'#bcff51','center',W*.34)
+     label((rem/1000).toFixed(1)+'초',W*.80,header*.5,header*.37,'white','right')
      c.lineCap='butt'
      view.forEach((r,i)=>{
        c.save();c.translate(Math.floor(i/rows)*laneWidth,0)

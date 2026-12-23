@@ -395,6 +395,8 @@
   function onKeyChange(prev, key) {
     if (key.includes('|tap_rush|countdown')) { localTaps = 0; ptLiveInit = false; ptLiveSig = ''; ptFinished = false; ptFinishTime = null; ptKayak = null; }
     if (key.includes('|balloon_pop|countdown')) localPumps = 0;
+    if (key.includes('|sprint_100m|countdown')) spLocal = { dist: 0, remaining: 100, rank: null, foot: null, finished: false, finTime: null };
+    if (key.includes('|archery|')) { arDrag = null; }
     if (key.includes('|lucky_draw|done')) {
       const g = state.game;
       if (g && g.me && g.me.won && !confettiFired) { confettiFired = true; burstConfetti(); }
@@ -434,6 +436,9 @@
         break;
       case 'snowball_fight': stage.innerHTML = snowballView(g); bindSnowball(g); break;
       case 'bowling': stage.innerHTML = bowlingView(g); bindBowling(g); break;
+      case 'sprint_100m': stage.innerHTML = sprintView(g); bindSprint(g); break;
+      case 'archery': stage.innerHTML = archeryView(g); bindArchery(g); break;
+      case 'flash_memory': stage.innerHTML = flashView(g); bindFlash(g); break;
       default: stage.innerHTML = genericView(g); bindGeneric(g); break;
     }
   }
@@ -2350,6 +2355,366 @@
     if (mb) mb.onclick = () => pbMotionTap();
   }
 
+  /* ---- 🏃 100m 달리기 ---- */
+  let spLocal = { dist: 0, remaining: 100, rank: null, foot: null, finished: false, finTime: null };
+  function sprintView(g) {
+    const s = g.state || {}, meS = g.me || {};
+    if (g.status === 'countdown') {
+      return `<div class="p-stage-view p-center p-sprint-count">
+        <div class="p-emoji">🏃</div>
+        <div class="p-big-num" id="pspCountNum">3</div>
+        <div class="p-title">곧 출발!</div>
+        <div class="p-sub">왼발·오른발 번갈아 톡톡!<br>같은 발 두 번은 제자리예요</div>
+      </div>`;
+    }
+    if (g.status === 'running') {
+      const dist = Math.min(100, Math.max(spLocal.dist, Number(meS.dist) || 0));
+      const remain = Math.max(0, 100 - dist);
+      const finished = spLocal.finished || meS.finished;
+      return `<div class="p-stage-view p-sprint" id="pspRoot" style="--spc:${esc(meS.color || '#ff6b81')}">
+        <div class="psp-top">
+          <div class="psp-card"><span>내 순위</span><b id="pspRank">${meS.rank ?? '-'}<small>위</small></b></div>
+          <div class="psp-card"><span>남은 거리</span><b><i id="pspRemain">${Math.round(remain)}</i><small>m</small></b></div>
+        </div>
+        <div class="psp-bar"><i id="pspFill" style="width:${Math.round(dist)}%"></i><span class="psp-run" id="pspDot" style="left:${Math.round(dist)}%">🏃</span><span class="psp-flag">🏁</span></div>
+        <div class="psp-dist"><b id="pspDist">${Math.round(dist)}</b>m / 100m</div>
+        <div class="psp-tip" id="pspTip">${finished ? '🏁 완주!' : '왼발·오른발 번갈아 톡톡!'}</div>
+        <div class="psp-btns">
+          <button class="psp-foot l" id="pspL" type="button" ${meS.canTap && !finished ? '' : 'disabled'}><b>L</b><small>왼발</small></button>
+          <button class="psp-foot r" id="pspR" type="button" ${meS.canTap && !finished ? '' : 'disabled'}><b>R</b><small>오른발</small></button>
+        </div>
+        <div class="psp-top5" id="pspTop">${(s.top || []).slice(0, 5).map((r) => `<span class="psp-chip">${r.rank}위 ${esc(r.name)} <b>${Math.round(r.dist)}m</b></span>`).join('')}</div>
+      </div>`;
+    }
+    const r = meS.result;
+    if (!r) return `<div class="p-stage-view p-center"><div class="p-emoji">🏃</div><div class="p-title">100m 달리기 종료!</div><div class="p-sub">다음 게임에서 꼭 참여해 보세요!</div></div>`;
+    const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+    return `<div class="p-stage-view p-center p-result-card">
+      <div class="p-emoji">${medals[r.rank] || '🏃'}</div>
+      <div class="p-title">100m 달리기 결과!</div>
+      <div class="prc-main"><b>${r.rank}위</b> / 전체 ${s.liveTotal ?? 0}명</div>
+      <div class="prc-breakdown"><span>${r.finished ? `완주 ${Number(r.finishTime || 0).toFixed(2)}초` : `${r.dist}m`}</span><span class="total">+${r.points}점 획득!</span></div>
+      <div class="p-tip">최종 순위는 무대 화면에서 확인하세요 🏆</div>
+    </div>`;
+  }
+  function bindSprint(g) {
+    if (g.status !== 'running') return;
+    const meS = g.me || {};
+    spLocal = { dist: Number(meS.dist) || 0, remaining: Number(meS.remaining) ?? 100, rank: meS.rank ?? null, foot: meS.lastFoot || null, finished: !!meS.finished, finTime: meS.finishTime ?? null };
+    const send = (foot, btn) => {
+      const gg = state && state.game;
+      if (!gg || gg.id !== 'sprint_100m' || gg.status !== 'running') return;
+      const me = gg.me || {};
+      if (!me.canTap || spLocal.finished) {
+        if (me.isRep === false) toast(`👥 ${me.repName || '팀 대표'}님이 대표로 뛰고 있어요!`);
+        return;
+      }
+      if (btn) { btn.classList.add('pressed'); clearTimeout(btn._t); btn._t = setTimeout(() => btn.classList.remove('pressed'), 70); }
+      if (navigator.vibrate) { try { navigator.vibrate(6); } catch (e) { /* ignore */ } }
+      socket.emit('player:input', { type: 'tap', foot }, (res) => {
+        if (!state || !state.game || state.game.id !== 'sprint_100m' || !res) return;
+        if (res.ok) {
+          spLocal.dist = Number(res.dist) || spLocal.dist;
+          spLocal.remaining = Number(res.remaining) ?? spLocal.remaining;
+          spLocal.rank = res.rank ?? spLocal.rank;
+          spLocal.foot = res.foot;
+          if (res.finished) { spLocal.finished = true; spLocal.finTime = res.finishTime; }
+          paintSprint();
+        } else if (res.error === 'same_foot') {
+          const tip = $('pspTip');
+          if (tip) { tip.textContent = '✋ 같은 발은 제자리! 반대 발을 눌러요'; tip.classList.add('bad'); setTimeout(() => tip.classList.remove('bad'), 450); }
+          if (navigator.vibrate) { try { navigator.vibrate([14, 30, 14]); } catch (e) { /* ignore */ } }
+        } else if (res.error === 'too_fast') {
+          const tip = $('pspTip'); if (tip) tip.textContent = '😅 살짝 천천히!';
+        } else if (res.error === 'finished') {
+          spLocal.finished = true; spLocal.finTime = res.finishTime ?? spLocal.finTime; paintSprint();
+        } else if (res.message) toast(res.message);
+      });
+    };
+    const L = $('pspL'), R = $('pspR');
+    if (L) L.addEventListener('pointerdown', (e) => { e.preventDefault(); send('L', L); });
+    if (R) R.addEventListener('pointerdown', (e) => { e.preventDefault(); send('R', R); });
+    [L, R].forEach((b) => { if (b) b.addEventListener('contextmenu', (e) => e.preventDefault()); });
+    paintSprint();
+  }
+  function paintSprint() {
+    const gg = state && state.game; if (!gg || gg.id !== 'sprint_100m') return;
+    const me = gg.me || {};
+    const dist = Math.max(0, Math.min(100, spLocal.dist));
+    setText('pspDist', Math.round(dist));
+    setText('pspRemain', Math.round(Math.max(0, 100 - dist)));
+    if (spLocal.rank != null) { const r = $('pspRank'); if (r) r.innerHTML = `${spLocal.rank}<small>위</small>`; }
+    const fill = $('pspFill'); if (fill) fill.style.width = dist + '%';
+    const dot = $('pspDot'); if (dot) dot.style.left = dist + '%';
+    const next = (spLocal.foot || me.lastFoot) === 'L' ? 'R' : 'L';
+    const L = $('pspL'), R = $('pspR');
+    if (L) { L.classList.toggle('next', next === 'L' && !spLocal.finished); L.disabled = spLocal.finished || me.canTap === false; }
+    if (R) { R.classList.toggle('next', next === 'R' && !spLocal.finished); R.disabled = spLocal.finished || me.canTap === false; }
+    const tip = $('pspTip');
+    if (tip) {
+      if (spLocal.finished) tip.textContent = `🏁 완주! ${spLocal.finTime != null ? Number(spLocal.finTime).toFixed(2) + '초' : ''}`;
+      else if (me.isRep === false) tip.textContent = `👥 ${me.repName || '팀 대표'}님이 대표로 뛰는 중!`;
+      else tip.textContent = next === 'L' ? '다음은 왼발 👈' : '다음은 오른발 👉';
+    }
+  }
+
+  /* ---- 🏹 양궁 ---- */
+  let arDrag = null;
+  let arRaf = null;
+  function archeryView(g) {
+    const s = g.state || {}, meS = g.me || {};
+    if (g.status === 'running') {
+      const wind = s.wind || { speed: 0, dir: 1, cells: 0, label: '바람 없음', correctLabel: '바람 없음' };
+      const arrowsLeft = meS.arrowsLeft ?? 0;
+      const tip = !meS.inRace ? '이번 양궁에 출전하지 않았어요'
+        : meS.isRep === false ? `👥 ${esc(meS.repName || '팀 대표')}님이 대표로 쏘는 중!`
+        : arrowsLeft === 0 ? '🏹 이번 세트 화살을 다 쐈어요! 다음 세트를 기다려요'
+        : '화면을 꾹 눌러 활을 당기고, 옆으로 밀어 조준한 뒤 손을 떼서 발사!';
+      return `<div class="p-stage-view p-archery" id="parRoot">
+        <div class="par-top">
+          <div class="par-card"><span>내 점수</span><b id="parScore">${meS.score ?? 0}<small>점</small></b></div>
+          <div class="par-card"><span>세트</span><b><span id="parSet">${s.round || 1}</span><small>/${s.sets || 3}</small></b></div>
+          <div class="par-card"><span>남은 화살</span><b id="parArrows">${arrowsLeft}<small>발</small></b></div>
+        </div>
+        <div class="par-wind"><span id="parWind">🏴 바람 ${esc(wind.label)} · <b>${esc(wind.correctLabel)}</b></span><small id="parWindT">바람 1m/s = 한 칸</small></div>
+        <div class="par-aim-wrap" id="parArea">
+          <div class="par-target"><i class="r5"></i><i class="r4"></i><i class="r3"></i><i class="r2"></i><i class="r1"></i><span class="par-cross"></span></div>
+          <span class="par-marker" id="parMarker">⊕</span>
+          <span class="par-aimtext" id="parAimText">꾹 눌러 시작</span>
+          <span class="par-pull" id="parPull"><i></i></span>
+        </div>
+        <div class="par-shots" id="parShots">${(meS.shots || []).slice(-8).map((x) => `<span class="par-shot ${x.x10 ? 'x10' : ''}">${x.x10 ? 'X10' : x.score + '점'}</span>`).join('')}</div>
+        <div class="par-tip" id="parTip">${tip}</div>
+        <div class="par-live">${(s.live || []).slice(0, 5).map((r) => `<span class="psp-chip">${r.rank}위 ${esc(r.name)} <b>${Math.round(r.score)}점</b></span>`).join('')}</div>
+      </div>`;
+    }
+    const r = meS.result;
+    if (!r) return `<div class="p-stage-view p-center"><div class="p-emoji">🏹</div><div class="p-title">양궁 종료!</div><div class="p-sub">다음 게임에서 꼭 참여해 보세요!</div></div>`;
+    const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+    return `<div class="p-stage-view p-center p-result-card">
+      <div class="p-emoji">${medals[r.rank] || '🏹'}</div>
+      <div class="p-title">양궁 결과!</div>
+      <div class="prc-main"><b>${r.rank}위</b> / 전체 ${s.liveTotal ?? 0}명</div>
+      <div class="prc-breakdown"><span>합계 ${r.score}점 (${(r.breakdown || []).join(' · ')})</span><span class="total">+${r.points}점 획득!</span></div>
+      <div class="p-tip">최종 순위는 무대 화면에서 확인하세요 🏆</div>
+    </div>`;
+  }
+  function arPaintAim() {
+    const marker = $('parMarker'), txt = $('parAimText'), pullEl = $('parPull');
+    const gg = state && state.game;
+    if (!marker || !gg) return;
+    const wind = (gg.state || {}).wind || { cells: 0 };
+    const area = $('parArea');
+    const aw = area ? area.clientWidth : 320;
+    const cellPx = aw / 11;
+    if (!arDrag) {
+      marker.style.left = '50%';
+      marker.classList.remove('drawing');
+      if (txt) txt.textContent = '꾹 눌러 시작';
+      if (pullEl) pullEl.style.setProperty('--pull', '0');
+      return;
+    }
+    const cells = arDrag.cells;
+    marker.style.left = (50 + cells * cellPx / aw * 100) + '%';
+    marker.classList.add('drawing');
+    const preview = Math.max(0, 10 - Math.abs(cells + (wind.cells || 0)));
+    const dirTxt = cells === 0 ? '정중앙' : (cells < 0 ? `왼쪽 ${-cells}칸` : `오른쪽 ${cells}칸`);
+    if (txt) txt.textContent = `${dirTxt} 조준 · 예상 ${preview}점${preview === 10 ? ' 🎯' : ''}`;
+    if (pullEl) pullEl.style.setProperty('--pull', arDrag.pull.toFixed(2));
+  }
+  function bindArchery(g) {
+    if (g.status !== 'running') return;
+    const area = $('parArea');
+    if (!area) return;
+    const meS = g.me || {};
+    const can = !!meS.canShoot;
+    const windCells = ((g.state || {}).wind || {}).cells || 0;
+    const finishDrag = (e) => {
+      if (!arDrag || (e && arDrag.id !== e.pointerId)) return;
+      const d = arDrag; arDrag = null;
+      try { area.releasePointerCapture(d.id); } catch (err) { /* ignore */ }
+      arPaintAim();
+      const gg = state && state.game;
+      if (!gg || gg.id !== 'archery' || gg.status !== 'running') return;
+      const elapsed = performance.now() - d.startedAt;
+      if (elapsed < 140) { toast('화면을 꾹 눌러 활시위를 당겨 주세요!'); return; }
+      const pull = Math.max(0.25, Math.min(1, elapsed / 700));
+      const aim = d.cells;
+      socket.emit('player:input', { type: 'shoot', aim, pull }, (res) => {
+        if (!state || !state.game || state.game.id !== 'archery' || !res) return;
+        if (res.ok) {
+          toast(res.x10 ? '🎯 X10! 10점!!' : `🏹 ${res.score}점! (바람 ${res.wind > 0 ? '+' : ''}${res.wind}칸)`);
+          if (navigator.vibrate) { try { navigator.vibrate(res.x10 ? [30, 40, 30] : 12); } catch (err) { /* ignore */ } }
+          const sh = $('parShots');
+          if (sh) sh.insertAdjacentHTML('beforeend', `<span class="par-shot ${res.x10 ? 'x10' : ''}">${res.x10 ? 'X10' : res.score + '점'}</span>`);
+          setText('parScore', res.total);
+          const sc = $('parScore'); if (sc) sc.innerHTML = `${res.total}<small>점</small>`;
+          const ar = $('parArrows'); if (ar) ar.innerHTML = `${res.arrowsLeft}<small>발</small>`;
+          const tip = $('parTip');
+          if (tip && res.arrowsLeft === 0) tip.textContent = '🏹 이번 세트 화살을 다 쐈어요! 다음 세트를 기다려요';
+        } else if (res.message) toast(res.message);
+      });
+    };
+    area.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const gg = state && state.game;
+      if (!gg || gg.id !== 'archery' || gg.status !== 'running') return;
+      const me = gg.me || {};
+      if (!me.canShoot) {
+        if (me.isRep === false) toast(`👥 ${me.repName || '팀 대표'}님이 대표로 쏘고 있어요!`);
+        else if ((me.arrowsLeft ?? 0) === 0) toast('이번 세트 화살을 다 쐈어요!');
+        return;
+      }
+      arDrag = { id: e.pointerId, startX: e.clientX, cells: 0, pull: 0.25, startedAt: performance.now() };
+      try { area.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      if (navigator.vibrate) { try { navigator.vibrate(8); } catch (err) { /* ignore */ } }
+    });
+    area.addEventListener('pointermove', (e) => {
+      if (!arDrag || arDrag.id !== e.pointerId) return;
+      const aw = area.clientWidth || 320, cellPx = aw / 11;
+      arDrag.cells = Math.max(-9, Math.min(9, Math.round((e.clientX - arDrag.startX) / cellPx)));
+    });
+    area.addEventListener('pointerup', finishDrag);
+    area.addEventListener('pointercancel', finishDrag);
+    area.addEventListener('contextmenu', (e) => e.preventDefault());
+    if (arRaf) cancelAnimationFrame(arRaf);
+    const loop = () => {
+      const el = $('parArea');
+      if (!el || !el.isConnected) { arRaf = null; return; }
+      if (arDrag) {
+        arDrag.pull = Math.max(0.25, Math.min(1, (performance.now() - arDrag.startedAt) / 700));
+        arPaintAim();
+      }
+      arRaf = requestAnimationFrame(loop);
+    };
+    arRaf = requestAnimationFrame(loop);
+    void can; void windCells;
+  }
+
+  /* ---- 🧠 반짝 기억 ---- */
+  let flRaf = null;
+  function flashView(g) {
+    const s = g.state || {}, meS = g.me || {};
+    if (g.status === 'running') {
+      const seqLen = s.seqLen || (s.seq || []).length || 2;
+      const alive = meS.alive !== false && meS.inRace !== false;
+      const doneNow = !!meS.doneNow;
+      const phase = s.phase;
+      const statusTxt = !alive ? '😵 탈락! 다른 참가자를 응원해요'
+        : phase === 'show' ? '👀 순서를 잘 기억하세요!'
+        : doneNow ? '✅ 완료! 다음 단계 준비 중…'
+        : '✋ 순서대로 따라 누르세요!';
+      return `<div class="p-stage-view p-flash" id="pflRoot">
+        <div class="par-top">
+          <div class="par-card"><span>내 단계</span><b id="pflLevel">${meS.reached ?? 0}<small>단계</small></b></div>
+          <div class="par-card"><span>단계</span><b><span id="pflRound">${s.round || 1}</span><small>/${s.totalRounds || 12}</small></b></div>
+          <div class="par-card"><span>내 순위</span><b id="pflRank">${meS.rank ?? '-'}<small>위</small></b></div>
+        </div>
+        <div class="pfl-status" id="pflStatus">${statusTxt}</div>
+        <div class="pfl-dots" id="pflDots">${Array.from({ length: seqLen }).map((_, i) => `<i class="${i < (meS.progress || 0) ? 'on' : ''}"></i>`).join('')}</div>
+        <div class="pfl-grid" id="pflGrid">
+          <button class="pfl-btn red" data-color="red" type="button"><b>●</b></button>
+          <button class="pfl-btn yellow" data-color="yellow" type="button"><b>●</b></button>
+          <button class="pfl-btn green" data-color="green" type="button"><b>●</b></button>
+          <button class="pfl-btn blue" data-color="blue" type="button"><b>●</b></button>
+        </div>
+        <div class="par-tip" id="pflTip">${!meS.inRace ? '이번 게임에 참여하지 않았어요' : !alive ? '도달한 단계가 기록으로 남아요!' : '틀리면 탈락! 도달한 단계가 점수'}</div>
+        <div class="par-live">${(s.top || []).slice(0, 5).map((r) => `<span class="psp-chip">${r.rank}위 ${esc(r.name)} <b>${r.level}단계</b></span>`).join('')}</div>
+      </div>`;
+    }
+    const r = meS.result;
+    if (!r) return `<div class="p-stage-view p-center"><div class="p-emoji">🧠</div><div class="p-title">반짝 기억 종료!</div><div class="p-sub">다음 게임에서 꼭 참여해 보세요!</div></div>`;
+    const medals = { 1: '🥇', 2: '🥈', 3: '🥉' };
+    return `<div class="p-stage-view p-center p-result-card">
+      <div class="p-emoji">${medals[r.rank] || '🧠'}</div>
+      <div class="p-title">반짝 기억 결과!</div>
+      <div class="prc-main"><b>${r.rank}위</b> · <b>${r.level}단계</b></div>
+      <div class="prc-breakdown"><span>도달 ${r.level}단계 × 10점 + 순위 보너스</span><span class="total">+${r.points}점 획득!</span></div>
+      <div class="p-tip">최종 순위는 무대 화면에서 확인하세요 🏆</div>
+    </div>`;
+  }
+  function bindFlash(g) {
+    if (g.status !== 'running') return;
+    const grid = $('pflGrid');
+    if (!grid) return;
+    grid.querySelectorAll('.pfl-btn').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        const gg = state && state.game;
+        if (!gg || gg.id !== 'flash_memory' || gg.status !== 'running') return;
+        const ss = gg.state || {}, me = gg.me || {};
+        if (ss.phase !== 'input') { toast('반짝이는 순서를 먼저 잘 보세요 👀'); return; }
+        if (!me.inRace) return;
+        if (!me.alive) { toast('아쉽지만 탈락했어요!'); return; }
+        if (me.doneNow) { toast('이미 이번 단계 완료! 잠시만요'); return; }
+        const color = btn.dataset.color;
+        btn.classList.add('hit'); setTimeout(() => btn.classList.remove('hit'), 160);
+        if (navigator.vibrate) { try { navigator.vibrate(8); } catch (err) { /* ignore */ } }
+        socket.emit('player:input', { type: 'press', color }, (res) => {
+          if (!state || !state.game || state.game.id !== 'flash_memory' || !res) return;
+          if (res.ok) {
+            const dots = $('pflDots');
+            if (dots) dots.querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i < (res.progress || 0)));
+            if (res.done) {
+              const lv = $('pflLevel'); if (lv) lv.innerHTML = `${res.level}<small>단계</small>`;
+              const st = $('pflStatus'); if (st) st.textContent = '✅ 완료! 다음 단계 준비 중…';
+              toast(`🎉 +1단계! (${res.level}단계)`);
+            }
+          } else if (res.error === 'wrong') {
+            const st = $('pflStatus'); if (st) st.textContent = '😵 순서가 틀렸어요! 탈락';
+            toast('아쉽다! 순서가 틀렸어요');
+            if (navigator.vibrate) { try { navigator.vibrate([40, 60, 40]); } catch (err) { /* ignore */ } }
+          } else if (res.message) toast(res.message);
+        });
+      });
+      btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    });
+    if (flRaf) cancelAnimationFrame(flRaf);
+    const loop = () => {
+      const root = $('pflRoot');
+      if (!root || !root.isConnected) { flRaf = null; return; }
+      const gg = state && state.game;
+      if (gg && gg.id === 'flash_memory' && gg.status === 'running') {
+        const ss = gg.state || {};
+        const btns = root.querySelectorAll('.pfl-btn');
+        const me = gg.me || {};
+        const disabled = ss.phase !== 'input' || !me.alive || me.doneNow || !me.inRace;
+        btns.forEach((b) => { b.classList.toggle('off', disabled); });
+        btns.forEach((b) => b.classList.remove('lit'));
+        if (ss.phase === 'show') {
+          const seq = ss.seq || [];
+          const idx = Math.floor((serverNow() - (ss.showStartsAt || 0)) / (ss.itemMs || 520));
+          if (idx >= 0 && idx < seq.length) {
+            const b = root.querySelector(`.pfl-btn[data-color="${seq[idx]}"]`);
+            if (b) b.classList.add('lit');
+          }
+        }
+        const st = $('pflStatus');
+        if (st) {
+          let txt;
+          if (me.alive === false || me.inRace === false) txt = me.inRace ? '😵 탈락! 다른 참가자를 응원해요' : '이번 게임에 참여하지 않았어요';
+          else if (ss.phase === 'show') txt = '👀 순서를 잘 기억하세요!';
+          else if (me.doneNow) txt = '✅ 완료! 다음 단계 준비 중…';
+          else txt = '✋ 순서대로 따라 누르세요!';
+          if (st.textContent !== txt) st.textContent = txt;
+        }
+      }
+      flRaf = requestAnimationFrame(loop);
+    };
+    flRaf = requestAnimationFrame(loop);
+  }
+  function tickArchery(g) {
+    const s = g.state || {}, meS = g.me || {};
+    const now = serverNow();
+    const remainSet = s.setEndsAt ? Math.max(0, (s.setEndsAt - now) / 1000) : 0;
+    setText('parWindT', `바람 1m/s = 한 칸 · 이번 세트 ${remainSet.toFixed(1)}초`);
+    setText('parSet', s.round ?? 1);
+    if (meS.score != null) { const sc = $('parScore'); if (sc) sc.innerHTML = `${meS.score}<small>점</small>`; }
+    const ar = $('parArrows'); if (ar) ar.innerHTML = `${meS.arrowsLeft ?? 0}<small>발</small>`;
+    const wind = s.wind; const wEl = $('parWind');
+    if (wind && wEl) wEl.innerHTML = `🏴 바람 ${esc(wind.label)} · <b>${esc(wind.correctLabel)}</b>`;
+  }
+
   /* ---- Generic plugin game ---- */
   function genericView(g) {
     return `<div class="p-stage-view p-generic">
@@ -2509,6 +2874,31 @@
       }
       return;
     }
+    if (g.id === 'sprint_100m') {
+      if (g.status === 'running') {
+        const d = Number(meS.dist) || 0;
+        if (d > spLocal.dist) spLocal.dist = d;
+        if (meS.finished && !spLocal.finished) { spLocal.finished = true; spLocal.finTime = meS.finishTime ?? spLocal.finTime; }
+        if (meS.rank != null) spLocal.rank = meS.rank;
+        paintSprint();
+        const top = $('pspTop');
+        if (top) top.innerHTML = (s.top || []).slice(0, 5).map((r) => `<span class="psp-chip">${r.rank}위 ${esc(r.name)} <b>${Math.round(r.dist)}m</b></span>`).join('');
+        tickPlayTimers();
+      }
+      return;
+    }
+    if (g.id === 'archery') { tickArchery(g); tickPlayTimers(); return; }
+    if (g.id === 'flash_memory') {
+      if (g.status === 'running') {
+        const lv = $('pflLevel'); if (lv) lv.innerHTML = `${meS.reached ?? 0}<small>단계</small>`;
+        const rn = $('pflRound'); if (rn) rn.textContent = s.round ?? 1;
+        const rk = $('pflRank'); if (rk) rk.innerHTML = `${meS.rank ?? '-'}<small>위</small>`;
+        const dots = $('pflDots');
+        if (dots) dots.querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i < (meS.progress || 0)));
+      }
+      tickPlayTimers();
+      return;
+    }
     if (g.id === 'bowling') {
       if (g.status === 'running') updateBowling(g);
       return;
@@ -2613,6 +3003,12 @@
         f.classList.toggle('warn', remain < 5000);
       }
     }
+    if (g.id === 'sprint_100m' && g.status === 'countdown' && s.countdownEndsAt) {
+      const n = Math.max(1, Math.ceil((s.countdownEndsAt - now) / 1000));
+      const el = $('pspCountNum');
+      if (el && el.textContent !== String(n)) el.textContent = n;
+    }
+    if (g.id === 'archery' && g.status === 'running') tickArchery(g);
     if (g.id === 'bowling') bowlingTick();
   }
 

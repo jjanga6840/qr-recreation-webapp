@@ -30,6 +30,8 @@ PAD_BOOST_MULT = 1.5
 STUN_DUR = 1.2
 STUN_MULT = 0.35
 RANK_POINTS = [150, 100, 70]
+LAPS = 2                       # 1000m 코스를 2바퀴로 나눠 LAP 1 → LAP 2 표시
+THEMES = ["day", "xmas"]
 
 KART_COLORS = [
     "#ff5c8a", "#22d3ee", "#ffd166", "#34d399", "#a78bfa", "#fb923c",
@@ -46,8 +48,12 @@ class KartRaceGame(GameBase):
     order = 10
     color = "#f97316"
 
-    default_options = {}
-    option_defs = []
+    default_options = {"theme": "day"}
+    option_defs = [
+        {"key": "theme", "label": "트랙 테마", "choices": [
+            {"value": "day", "label": "낮 서킷"}, {"value": "xmas", "label": "크리스마스 밤"},
+        ]},
+    ]
 
     def __init__(self, room):
         super().__init__(room)
@@ -68,6 +74,9 @@ class KartRaceGame(GameBase):
         self.cheer_total = 0
         self.boost_seq = 0
         self.last_boost: dict | None = None
+        self.cheer_feed: list[dict] = []
+        self.pad_seq = 0
+        self.pad_pops: list[dict] = []
         self._last_tick: float | None = None
 
     # ---------------------------------------------------------------- helpers
@@ -115,6 +124,8 @@ class KartRaceGame(GameBase):
             "members": members,
             "auto": auto,
             "order": order,
+            "lap": 1,
+            "_boosters": set(),
         }
 
     def _preview_karts(self) -> list[dict]:
@@ -287,6 +298,12 @@ class KartRaceGame(GameBase):
         self.cheer_total = 0
         self.boost_seq = 0
         self.last_boost = None
+        self.cheer_feed = []
+        self.pad_seq = 0
+        self.pad_pops = []
+        for k in self.karts:
+            k["lap"] = 1
+            k["_boosters"] = set()
         self.started_at = now
         self.ends_at = now + RACE_TIME_LIMIT
         self.finished_at = None
@@ -320,6 +337,7 @@ class KartRaceGame(GameBase):
             k["speed"] = speed
             new = min(TRACK_DIST, prev + speed * dt)
             k["dist"] = new
+            k["lap"] = min(LAPS, 1 + int(new / (TRACK_DIST / LAPS)))
             for it in self.items:
                 if it["id"] in k["taken"] or it["lane"] != k["lane"]:
                     continue
@@ -329,6 +347,13 @@ class KartRaceGame(GameBase):
                     if it["kind"] == "boost":
                         k["pad_boost_until"] = max(k["pad_boost_until"], now + PAD_BOOST_DUR)
                         k["boosts"] += 1
+                        self.pad_seq += 1
+                        self.pad_pops.append({
+                            "seq": self.pad_seq, "kid": k["kid"], "name": k["name"],
+                            "color": k["color"], "ts": ms(now) or 0,
+                        })
+                        if len(self.pad_pops) > 40:
+                            self.pad_pops = self.pad_pops[-40:]
                     else:
                         k["stun_until"] = max(k["stun_until"], now + STUN_DUR)
                         k["hits"] += 1
@@ -467,15 +492,23 @@ class KartRaceGame(GameBase):
             self.cheer_total += 1
             kart["cheerGauge"] = min(100.0, kart["cheerGauge"] + CHEER_GAIN)
             boosted = False
+            kart.setdefault("_boosters", set()).add(player.token)
             if kart["cheerGauge"] >= 100.0:
                 kart["cheerGauge"] = 0.0
                 kart["cheer_boost_until"] = max(kart["cheer_boost_until"], now + CHEER_BOOST_DUR)
                 kart["cheerBoosts"] += 1
                 self.boost_seq += 1
+                boosters = len(kart.get("_boosters") or ())
+                kart["_boosters"] = set()
                 self.last_boost = {
                     "seq": self.boost_seq, "kid": kart["kid"], "name": kart["name"],
-                    "team": kart["team"], "ts": ms(now),
+                    "team": kart["team"], "color": kart["color"], "ts": ms(now),
+                    "boosters": boosters, "memberCount": max(0, len(kart["members"]) - 1),
+                    "memberTotal": len(kart["members"]),
                 }
+                self.cheer_feed.append(dict(self.last_boost))
+                if len(self.cheer_feed) > 30:
+                    self.cheer_feed = self.cheer_feed[-30:]
                 boosted = True
             self.touch()
             return {
@@ -502,6 +535,7 @@ class KartRaceGame(GameBase):
             "dist": round(k["dist"], 1),
             "speed": round(self._speed_at(k, now) if running else 0.0, 1),
             "progressPct": round(min(100.0, k["dist"] / TRACK_DIST * 100.0), 1),
+            "lap": k.get("lap", 1),
             "finished": k["finished"],
             "finishRank": k["finish_rank"],
             "rank": k["rank"] if self.status == "done" else (live_rank if live_rank is not None else k["rank"]),
@@ -523,6 +557,8 @@ class KartRaceGame(GameBase):
             "mode": "team" if self.room.team_mode else "solo",
             "distance": TRACK_DIST,
             "lanes": NUM_LANES,
+            "laps": LAPS,
+            "theme": self.options.get("theme", "day"),
             "rankPoints": RANK_POINTS,
             "startedAt": ms(self.started_at),
             "endsAt": ms(self.ends_at) if self.status == "running" else None,
@@ -555,6 +591,8 @@ class KartRaceGame(GameBase):
             st["results"] = []
             st["lastBoost"] = None
             st["cheerTotal"] = 0
+            st["cheerFeed"] = []
+            st["padPops"] = []
             if not preview:
                 st["message"] = ("팀에 배정된 접속 참가자가 없어요. 관객이 QR로 입장해 팀을 고르면 카트가 나타나요!"
                                  if self.room.team_mode else "접속 중인 참가자가 없어요.")
@@ -593,6 +631,13 @@ class KartRaceGame(GameBase):
         ]
         st["lastBoost"] = self.last_boost if self.status == "running" else None
         st["cheerTotal"] = self.cheer_total
+        if self.status == "running" and now is not None:
+            now_ms = now * 1000
+            st["cheerFeed"] = [dict(x) for x in self.cheer_feed if now_ms - (x.get("ts") or 0) < 6000][-6:]
+            st["padPops"] = [x for x in self.pad_pops if now_ms - (x.get("ts") or 0) < 2200][-6:]
+        else:
+            st["cheerFeed"] = []
+            st["padPops"] = []
         st["message"] = None
         return st
 
